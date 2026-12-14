@@ -23,11 +23,13 @@ edges:
 
 可选的 `inputs` 是列表。每一项要有合法标识符 `name`。`required: true` 的输入在执行前必须出现；空跑只检查定义，不要求已经赋值。
 
-节点类型：`start`、`end`、`condition`、`switch`、`foreach`、`assert`、`script`、`http`、`delay`、`approval`、`shell`、`agent`。
+节点类型：`start`、`end`、`condition`、`switch`、`foreach`、`map`、`assert`、`script`、`http`、`delay`、`approval`、`shell`、`agent`。
 
 `switch.config.expression` 使用同一套表达式。结果会转成字符串：布尔变成 `true` 或 `false`，整数值的数字去掉小数。从 switch 出发的边用 `when` 写出要匹配的值；省略 `when` 的边是默认边，每个 switch 最多一条。匹配到的边会执行，其余后继保持跳过。`when: true` 这种布尔值不能用于 switch。
 
 `foreach` 读取 `list` 指向的列表变量。`item` 是每一项的变量名，`max` 是 1 到 20 的整数。列表比 `max` 长时，这次运行失败，并且不写入结果。可选的 `expression` 用同一套表达式对每一项求值；省略时结果就是列表项本身。`into` 收到按顺序收集的结果。循环只在这个节点内部进行，后面的节点仍只执行一次。空跑不遍历列表。
+
+`map` 读取 `list` 指向的列表变量。`item` 只在节点内部使用，结束后恢复成原来的值，没有原值时从上下文去掉。`expression` 必填，用同一套表达式对每一项求值。`into` 收到按顺序收集的结果。`max` 是 1 到 20 的整数。列表比 `max` 长，或表达式失败时，这次运行失败，并且不写入 `into`。后面的节点仍只执行一次。空跑不遍历列表。
 
 `assert.config.expression` 使用同一套表达式。结果为真时节点成功，不改上下文。结果为假时这次运行直接失败，不消耗 `retry`，后面的节点不执行。可选的 `message` 是一行非空说明，会写进错误信息。空跑不计算表达式。
 

@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "assert", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -68,6 +68,8 @@ def validate(data: dict) -> None:
             _check_foreach(config)
         if node.get("type") == "assert":
             _check_assert(config)
+        if node.get("type") == "map":
+            _check_map(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -160,6 +162,30 @@ def _check_foreach(config: dict) -> None:
         return
     if not isinstance(expression, str) or not expression.strip():
         raise WorkflowError("foreach 的 expression 必须是非空字符串")
+    try:
+        Parser(expression).parse()
+    except ExprError as exc:
+        raise WorkflowError(str(exc)) from exc
+
+
+def _check_map(config: dict) -> None:
+    """把列表逐项变成新列表。表达式必填，结果只写入 into，循环变量不留在上下文里。"""
+    if not _identifier(config.get("list")):
+        raise WorkflowError("map 的 list 必须是变量名")
+    if not _identifier(config.get("item")):
+        raise WorkflowError("map 的 item 必须是变量名")
+    if config.get("item") == config.get("list"):
+        raise WorkflowError("map 的 item 不能和 list 同名")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("map 的 into 必须是变量名")
+    if config.get("into") in {config.get("list"), config.get("item")}:
+        raise WorkflowError("map 的 into 不能和 list 或 item 同名")
+    maximum = config.get("max")
+    if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 20:
+        raise WorkflowError("map 的 max 必须是 1 到 20 的整数")
+    expression = config.get("expression")
+    if not isinstance(expression, str) or not expression.strip():
+        raise WorkflowError("map 需要 expression")
     try:
         Parser(expression).parse()
     except ExprError as exc:
@@ -395,7 +421,7 @@ def _restore_context(node, output, context) -> None:
                 context[key] = config.get("value")
             _context_size(context)
         return
-    if kind in {"http", "foreach"}:
+    if kind in {"http", "foreach", "map"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -502,6 +528,35 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
             written[into_name] = collected
         _context_size(context)
         return {"count": len(collected), "context": written}
+    if kind == "map":
+        list_name = config.get("list")
+        item_name = config.get("item")
+        into_name = config.get("into")
+        if list_name not in context:
+            raise WorkflowError(f"上下文没有变量 {list_name}")
+        items = context[list_name]
+        if not isinstance(items, list):
+            raise WorkflowError("map 的 list 必须是列表")
+        maximum = config.get("max")
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or len(items) > maximum:
+            raise WorkflowError("map 超过最大次数")
+        expression = config.get("expression")
+        previous = context[item_name] if item_name in context else _MISSING
+        collected = []
+        try:
+            for value in items:
+                context[item_name] = value
+                try:
+                    collected.append(evaluate(expression, context))
+                except ExprError as exc:
+                    raise WorkflowError(str(exc)) from exc
+        except WorkflowError:
+            _put_back(context, item_name, previous)
+            raise
+        _put_back(context, item_name, previous)
+        context[into_name] = collected
+        _context_size(context)
+        return {"count": len(collected), "context": {into_name: collected}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

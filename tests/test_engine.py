@@ -536,3 +536,113 @@ def test_assert_fails_the_run_without_retry():
         parse_workflow(CHECK.replace('message: "count 必须大于 0"', 'message: " "'))
     with pytest.raises(WorkflowError, match="不支持的表达式"):
         parse_workflow(CHECK.replace('expression: "count > 0"', 'expression: "??"'))
+
+
+MAPPED = """
+name: mapped
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: each
+    type: map
+    config:
+      list: names
+      item: name
+      max: 3
+      into: flags
+      expression: "name == 'a'"
+      retry: {max: 2}
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - id: review
+    type: approval
+  - {id: end, type: end}
+edges:
+  - {from: start, to: each}
+  - {from: each, to: after}
+  - {from: after, to: review}
+  - {from: review, to: end}
+"""
+
+
+def test_map_writes_transformed_list_without_keeping_the_item():
+    workflow = parse_workflow(MAPPED)
+    done = execute(workflow, {"names": ["a", "b", "a"], "name": "keep"}, approvals={"review": True})
+    assert done["status"] == "succeeded"
+    assert done["context"]["flags"] == [True, False, True]
+    assert done["context"]["name"] == "keep"
+    assert done["context"]["once"] == "done"
+    assert sum(1 for item in done["logs"] if item["node"] == "after") == 1
+    each_log = next(item for item in done["logs"] if item["node"] == "each")
+    assert each_log["output"]["count"] == 3
+    assert each_log["output"]["context"] == {"flags": [True, False, True]}
+    assert done["attempts"]["each"] == 1
+
+    paused = execute(workflow, {"names": ["b"], "name": "keep"})
+    assert paused["status"] == "paused"
+    assert paused["context"]["flags"] == [False]
+    assert paused["context"]["name"] == "keep"
+    prior = {item["node"]: item["output"] for item in paused["logs"] if item["status"] == "succeeded"}
+    resumed = execute(workflow, approvals={"review": True}, prior=prior)
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["flags"] == [False]
+    assert "name" not in resumed["context"]
+    assert resumed["context"]["once"] == "done"
+
+    empty = execute(workflow, {"names": [], "name": "keep"}, approvals={"review": True})
+    assert empty["status"] == "succeeded"
+    assert empty["context"]["flags"] == []
+    assert empty["context"]["name"] == "keep"
+    absent = execute(workflow, {"names": []}, approvals={"review": True})
+    assert absent["context"]["flags"] == []
+    assert "name" not in absent["context"]
+
+    copied = parse_workflow(MAPPED.replace("name == 'a'", "name"))
+    copied_done = execute(copied, {"names": ["a", "b"], "name": "keep"}, approvals={"review": True})
+    assert copied_done["context"]["flags"] == ["a", "b"]
+    assert copied_done["context"]["name"] == "keep"
+
+    too_long = execute(workflow, {"names": ["a", "b", "c", "d"], "name": "keep"}, approvals={"review": True})
+    assert too_long["status"] == "failed"
+    assert too_long["error"] == "map 超过最大次数"
+    assert localize_error(too_long["error"], "en") == "A map node exceeded its max iterations"
+    assert "flags" not in too_long["context"]
+    assert too_long["context"]["name"] == "keep"
+    assert "once" not in too_long["context"]
+    assert too_long["states"]["after"] == "pending"
+    assert too_long["attempts"]["each"] == 0
+
+    broken = parse_workflow(MAPPED.replace("name == 'a'", "missing"))
+    failed = execute(broken, {"names": ["a", "b"], "name": "keep"}, approvals={"review": True})
+    assert failed["status"] == "failed"
+    assert "flags" not in failed["context"]
+    assert failed["context"]["name"] == "keep"
+    assert failed["attempts"]["each"] == 0
+    assert "once" not in failed["context"]
+
+    not_list = execute(workflow, {"names": "ab", "name": "keep"}, approvals={"review": True})
+    assert not_list["status"] == "failed"
+    assert "列表" in not_list["error"]
+    assert not_list["context"]["name"] == "keep"
+    missing = execute(workflow, {"name": "keep"}, approvals={"review": True})
+    assert missing["status"] == "failed"
+    assert "names" in missing["error"]
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert plan["network"] is False
+    assert [step["type"] for step in plan["steps"]].count("map") == 1
+
+    with pytest.raises(WorkflowError, match="1 到 20"):
+        parse_workflow(MAPPED.replace("max: 3", "max: 21"))
+    with pytest.raises(WorkflowError, match="1 到 20"):
+        parse_workflow(MAPPED.replace("max: 3", "max: true"))
+    with pytest.raises(WorkflowError, match="expression"):
+        parse_workflow(MAPPED.replace('expression: "name == \'a\'"', 'expression: ""'))
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(MAPPED.replace("item: name", "item: names"))
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(MAPPED.replace("into: flags", "into: name"))
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(MAPPED.replace("list: names", "list: 1"))
