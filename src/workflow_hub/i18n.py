@@ -152,6 +152,7 @@ EN = {
     "try 只能有一条默认边": "A try node can have only one default edge",
     "try 的 ok 和 error 边不能重复": "A try node cannot repeat its ok or error edge",
     "try 的 when 只能是 ok、error 或省略": "A try when value must be ok, error, or omitted",
+    "join 至少要有两条入边": "A join node needs at least two incoming edges",
     "assert 需要 expression": "An assert node requires an expression",
     "assert 的 message 必须是非空字符串": "An assert message must be a non-empty string",
     "断言失败": "Assertion failed",

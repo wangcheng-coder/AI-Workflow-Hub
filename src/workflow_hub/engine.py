@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -134,6 +134,12 @@ def validate(data: dict) -> None:
         concrete = [label for label in labels if label is not None]
         if len(concrete) != len(set(concrete)):
             raise WorkflowError("try 的 ok 和 error 边不能重复")
+    incoming_count = defaultdict(int)
+    for edge in edges:
+        incoming_count[edge["to"]] += 1
+    for node in nodes:
+        if node["type"] == "join" and incoming_count[node["id"]] < 2:
+            raise WorkflowError("join 至少要有两条入边")
     if _cycle(graph):
         raise WorkflowError("工作流不允许循环")
 
@@ -433,6 +439,9 @@ def execute(workflow: dict, inputs: dict | None = None, transport=None, resolver
                 output = _run_node(node, context, transport, resolver, approvals, provider)
                 if node["type"] in {"switch", "try"}:
                     output["branch"] = _switch_branch(output.get("matched"), outgoing[node_id])
+                if node["type"] == "join":
+                    arrived = [edge["from"] for edge in incoming[node_id] if edge["from"] in completed]
+                    output = {"arrived": arrived, "count": len(arrived)}
                 attempts[node_id] += 1
                 states[node_id] = "succeeded"
                 completed.add(node_id)
@@ -538,6 +547,8 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         return {"started": True}
     if kind == "end":
         return {"finished": True}
+    if kind == "join":
+        return {"joined": True}
     if kind == "delay":
         seconds = float(config.get("seconds") or 0)
         if seconds < 0:

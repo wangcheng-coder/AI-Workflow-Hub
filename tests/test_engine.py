@@ -815,3 +815,74 @@ def test_try_catches_expression_errors_without_failing_the_run():
     plan = dry_run(workflow)
     assert plan["executed"] is False
     assert [step["type"] for step in plan["steps"]].count("try") == 1
+
+
+JOIN = """
+name: fan-in
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: left
+    type: vars
+    config: {action: set, key: left_ok, value: 1}
+  - id: mid
+    type: vars
+    config: {action: set, key: mid_ok, value: 1}
+  - id: right
+    type: vars
+    config: {action: set, key: right_ok, value: 1}
+  - {id: join, type: join}
+  - id: after
+    type: vars
+    config: {action: set, key: after_ok, value: 1}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: left}
+  - {from: start, to: mid}
+  - {from: left, to: join}
+  - {from: mid, to: right}
+  - {from: right, to: join}
+  - {from: join, to: after}
+  - {from: after, to: end}
+"""
+
+
+def test_join_waits_for_the_longer_branch():
+    workflow = parse_workflow(JOIN)
+    done = execute(workflow, {})
+    assert done["status"] == "succeeded"
+    assert done["context"]["left_ok"] == 1
+    assert done["context"]["mid_ok"] == 1
+    assert done["context"]["right_ok"] == 1
+    assert done["context"]["after_ok"] == 1
+    order = [item["node"] for item in done["logs"]]
+    assert order.index("join") > order.index("left")
+    assert order.index("join") > order.index("right")
+    assert order.index("after") > order.index("join")
+    joined = next(item for item in done["logs"] if item["node"] == "join")
+    assert joined["output"]["arrived"] == ["left", "right"]
+    assert joined["output"]["count"] == 2
+    assert done["shell_executed"] is False
+
+    broken = JOIN.replace(
+        "  - id: right\n    type: vars\n    config: {action: set, key: right_ok, value: 1}\n",
+        "  - id: right\n    type: assert\n    config: {expression: \"false\"}\n",
+    )
+    failed = execute(parse_workflow(broken), {})
+    assert failed["status"] == "failed"
+    assert failed["states"]["left"] == "succeeded"
+    assert failed["states"]["join"] == "pending"
+    assert failed["states"]["after"] == "pending"
+    assert "after_ok" not in failed["context"]
+    assert failed["context"]["left_ok"] == 1
+
+    with pytest.raises(WorkflowError, match="两条入边"):
+        parse_workflow(JOIN.replace("  - {from: right, to: join}\n", ""))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert plan["network"] is False
+    names = [step["id"] for step in plan["steps"]]
+    assert names.index("join") > names.index("left")
+    assert names.index("join") > names.index("right")
+    assert [step["type"] for step in plan["steps"]].count("join") == 1

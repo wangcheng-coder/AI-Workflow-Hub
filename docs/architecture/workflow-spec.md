@@ -23,7 +23,7 @@ edges:
 
 可选的 `inputs` 是列表。每一项要有合法标识符 `name`。`required: true` 的输入在执行前必须出现；空跑只检查定义，不要求已经赋值。
 
-节点类型：`start`、`end`、`condition`、`switch`、`foreach`、`map`、`assert`、`vars`、`try`、`script`、`http`、`delay`、`approval`、`shell`、`agent`。
+节点类型：`start`、`end`、`condition`、`switch`、`foreach`、`map`、`assert`、`vars`、`try`、`join`、`script`、`http`、`delay`、`approval`、`shell`、`agent`。
 
 `switch.config.expression` 使用同一套表达式。结果会转成字符串：布尔变成 `true` 或 `false`，整数值的数字去掉小数。从 switch 出发的边用 `when` 写出要匹配的值；省略 `when` 的边是默认边，每个 switch 最多一条。匹配到的边会执行，其余后继保持跳过。`when: true` 这种布尔值不能用于 switch。
 
@@ -36,6 +36,8 @@ edges:
 `vars.config.action` 只能是 `set` 或 `unset`，并提供合法的 `key`。`set` 必须带 `value`，原样写入上下文。`unset` 不能带 `value`；变量不存在时节点仍然成功。空跑不改上下文。
 
 `try.config.expression` 使用同一套表达式。成功时可选的 `into` 收到结果，并去掉 `error` 变量；边的 `when: ok` 会执行。表达式无法计算时，可选的 `error` 收到说明，边的 `when: error` 会执行，这次运行不因此失败，也不消耗 `retry`。`ok` 和 `error` 各自最多一条，省略 `when` 的默认边最多一条。未选中的分支不执行。空跑不计算表达式。
+
+`join` 至少有两条入边。调度会等已经启动的前驱都成功后才执行它。成功时输出 `arrived` 是这些前驱的 id，`count` 是个数。前驱失败时 join 不会执行。它不另开线程。空跑只把 join 排在它的前驱后面。
 
 `script.config.action` 只能是 `set`，并提供合法的 `key`。`http.config.url` 必须是 http 或 https，目标地址不能是内网。`shell` 不执行 `command`。`delay` 的 `seconds` 大于 `timeout_seconds` 时失败。`retry.max` 是额外重试次数，最大 5。
 
