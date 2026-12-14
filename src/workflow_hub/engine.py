@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -72,6 +72,8 @@ def validate(data: dict) -> None:
             _check_map(config)
         if node.get("type") == "vars":
             _check_vars(config)
+        if node.get("type") == "try":
+            _check_try(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -101,6 +103,8 @@ def validate(data: dict) -> None:
         when = edge.get("when")
         if types[source] == "switch":
             edge["when"] = _switch_label(when)
+        elif types[source] == "try":
+            edge["when"] = _try_label(when)
         else:
             if when is True:
                 edge["when"] = "true"
@@ -120,6 +124,16 @@ def validate(data: dict) -> None:
         concrete = [label for label in labels if label is not None]
         if len(concrete) != len(set(concrete)):
             raise WorkflowError("switch 的匹配值不能重复")
+    grouped_try = defaultdict(list)
+    for edge in edges:
+        if types[edge["from"]] == "try":
+            grouped_try[edge["from"]].append(edge.get("when"))
+    for labels in grouped_try.values():
+        if sum(label is None for label in labels) > 1:
+            raise WorkflowError("try 只能有一条默认边")
+        concrete = [label for label in labels if label is not None]
+        if len(concrete) != len(set(concrete)):
+            raise WorkflowError("try 的 ok 和 error 边不能重复")
     if _cycle(graph):
         raise WorkflowError("工作流不允许循环")
 
@@ -205,6 +219,34 @@ def _check_vars(config: dict) -> None:
         raise WorkflowError("vars 的 set 需要 value")
     if action == "unset" and "value" in config:
         raise WorkflowError("vars 的 unset 不能带 value")
+
+
+def _check_try(config: dict) -> None:
+    """表达式失败时记到 error，并走 error 边，不让这次运行失败。"""
+    expression = config.get("expression")
+    if not isinstance(expression, str) or not expression.strip():
+        raise WorkflowError("try 需要 expression")
+    try:
+        Parser(expression).parse()
+    except ExprError as exc:
+        raise WorkflowError(str(exc)) from exc
+    error_name = config.get("error")
+    into_name = config.get("into")
+    if error_name is not None and not _identifier(error_name):
+        raise WorkflowError("try 的 error 必须是变量名")
+    if into_name is not None and not _identifier(into_name):
+        raise WorkflowError("try 的 into 必须是变量名")
+    if error_name is not None and error_name == into_name:
+        raise WorkflowError("try 的 error 不能和 into 同名")
+
+
+def _try_label(when):
+    """try 的 when 只能是 ok、error，或省略表示默认边。"""
+    if when is None:
+        return None
+    if isinstance(when, str) and when.strip() in {"ok", "error"}:
+        return when.strip()
+    raise WorkflowError("try 的 when 只能是 ok、error 或省略")
 
 
 def _check_assert(config: dict) -> None:
@@ -389,7 +431,7 @@ def execute(workflow: dict, inputs: dict | None = None, transport=None, resolver
             retry = int((config.get("retry") or {}).get("max") or 0)
             try:
                 output = _run_node(node, context, transport, resolver, approvals, provider)
-                if node["type"] == "switch":
+                if node["type"] in {"switch", "try"}:
                     output["branch"] = _switch_branch(output.get("matched"), outgoing[node_id])
                 attempts[node_id] += 1
                 states[node_id] = "succeeded"
@@ -445,6 +487,18 @@ def _restore_context(node, output, context) -> None:
             elif config.get("action") == "unset":
                 context.pop(key, None)
         return
+    if kind == "try":
+        if not output.get("caught"):
+            error_name = config.get("error")
+            if isinstance(error_name, str) and error_name.isidentifier():
+                context.pop(error_name, None)
+        written = output.get("context")
+        if isinstance(written, dict):
+            for key, value in written.items():
+                if isinstance(key, str) and key.isidentifier():
+                    context[key] = value
+            _context_size(context)
+        return
     if kind in {"http", "foreach", "map"}:
         written = output.get("context")
         if isinstance(written, dict):
@@ -455,7 +509,7 @@ def _restore_context(node, output, context) -> None:
 
 
 def _activate(node, output, edges, activated) -> None:
-    if node["type"] == "switch":
+    if node["type"] in {"switch", "try"}:
         branch = output.get("branch")
         for edge in edges:
             when = edge.get("when")
@@ -508,6 +562,26 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
                 raise WorkflowError(f"断言失败: {message.strip()}")
             raise WorkflowError("断言失败")
         return {"asserted": True}
+    if kind == "try":
+        error_name = config.get("error")
+        into_name = config.get("into")
+        try:
+            value = evaluate(config.get("expression") or "false", context)
+        except ExprError as exc:
+            written = {}
+            if isinstance(error_name, str):
+                context[error_name] = str(exc)
+                written[error_name] = context[error_name]
+                _context_size(context)
+            return {"caught": True, "matched": "error", "context": written}
+        if isinstance(error_name, str):
+            context.pop(error_name, None)
+        written = {}
+        if isinstance(into_name, str):
+            context[into_name] = value
+            written[into_name] = value
+            _context_size(context)
+        return {"caught": False, "matched": "ok", "context": written}
     if kind == "switch":
         try:
             value = evaluate(config.get("expression") or "false", context)

@@ -711,3 +711,107 @@ def test_vars_sets_and_unsets_without_running_code():
     plan = dry_run(workflow)
     assert plan["executed"] is False
     assert [step["type"] for step in plan["steps"]].count("vars") == 3
+
+
+TRY = """
+name: guard
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: guard
+    type: try
+    config:
+      expression: "label == 'ok'"
+      into: passed
+      error: reason
+      retry: {max: 2}
+  - id: good
+    type: vars
+    config: {action: set, key: via, value: good}
+  - id: bad
+    type: http
+    config: {url: https://example.com/bad}
+  - {id: review, type: approval}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: guard}
+  - {from: guard, to: good, when: ok}
+  - {from: guard, to: bad, when: error}
+  - {from: good, to: review}
+  - {from: bad, to: end}
+  - {from: review, to: end}
+"""
+
+
+def test_try_catches_expression_errors_without_failing_the_run():
+    calls = {"n": 0}
+
+    def transport(method, url, timeout):
+        calls["n"] += 1
+        return {}
+
+    workflow = parse_workflow(TRY)
+    paused = execute(workflow, {"label": "ok", "reason": "stale"}, transport=transport, resolver=lambda host: ["93.184.216.34"])
+    assert paused["status"] == "paused"
+    assert paused["context"]["passed"] is True
+    assert paused["context"]["via"] == "good"
+    assert "reason" not in paused["context"]
+    assert paused["states"]["bad"] == "pending"
+    assert paused["attempts"]["guard"] == 1
+    assert calls["n"] == 0
+    guard_log = next(item for item in paused["logs"] if item["node"] == "guard")
+    assert guard_log["output"]["caught"] is False
+    assert guard_log["output"]["branch"] == "ok"
+    prior = {item["node"]: item["output"] for item in paused["logs"] if item["status"] == "succeeded"}
+    resumed = execute(
+        workflow,
+        {"label": "ok", "reason": "stale"},
+        transport=transport,
+        resolver=lambda host: ["93.184.216.34"],
+        approvals={"review": True},
+        prior=prior,
+    )
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["passed"] is True
+    assert "reason" not in resumed["context"]
+    assert calls["n"] == 0
+
+    other = execute(workflow, {"label": "no", "reason": "stale"}, transport=transport, resolver=lambda host: ["93.184.216.34"])
+    assert other["status"] == "paused"
+    assert other["context"]["passed"] is False
+    assert other["context"]["via"] == "good"
+    assert "reason" not in other["context"]
+    assert other["states"]["bad"] == "pending"
+    assert calls["n"] == 0
+
+    mismatch = parse_workflow(TRY.replace("label == 'ok'", "label > 0"))
+    caught = execute(mismatch, {"label": "no"}, transport=transport, resolver=lambda host: ["93.184.216.34"])
+    assert caught["status"] == "succeeded"
+    assert caught["states"]["good"] == "skipped"
+    assert caught["states"]["bad"] == "succeeded"
+    assert "via" not in caught["context"]
+    assert "类型不一致" in caught["context"]["reason"]
+    assert caught["attempts"]["guard"] == 1
+    assert calls["n"] == 1
+    caught_log = next(item for item in caught["logs"] if item["node"] == "guard")
+    assert caught_log["output"]["caught"] is True
+    assert caught_log["output"]["branch"] == "error"
+
+    missing = execute(workflow, {}, transport=transport, resolver=lambda host: ["93.184.216.34"])
+    assert missing["status"] == "succeeded"
+    assert missing["states"]["good"] == "skipped"
+    assert "上下文没有变量" in missing["context"]["reason"]
+    assert calls["n"] == 2
+
+    with pytest.raises(WorkflowError, match="expression"):
+        parse_workflow(TRY.replace('expression: "label == \'ok\'"', "expression: ''"))
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(TRY.replace("into: passed", "into: reason"))
+    with pytest.raises(WorkflowError, match="when"):
+        parse_workflow(TRY.replace("when: ok", "when: true"))
+    with pytest.raises(WorkflowError, match="不能重复"):
+        parse_workflow(TRY.replace("{from: guard, to: bad, when: error}", "{from: guard, to: bad, when: ok}"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("try") == 1
