@@ -10,10 +10,11 @@ from urllib.parse import urlparse
 
 import yaml
 
-from workflow_hub.expr import ExprError, evaluate
+from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "delay", "approval", "shell", "agent"}
+_MISSING = object()
 
 
 class WorkflowError(ValueError):
@@ -63,6 +64,8 @@ def validate(data: dict) -> None:
             expression = config.get("expression")
             if not isinstance(expression, str) or not expression.strip():
                 raise WorkflowError("switch 需要 expression")
+        if node.get("type") == "foreach":
+            _check_foreach(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -127,6 +130,45 @@ def _cycle(graph: dict) -> bool:
         return False
 
     return any(walk(node) for node in graph if color.get(node) != 2)
+
+
+def _identifier(name) -> bool:
+    return isinstance(name, str) and name.isidentifier()
+
+
+def _check_foreach(config: dict) -> None:
+    """列表、当前项和可选结果都是变量名。max 是这个节点内部循环的上限。"""
+    if not _identifier(config.get("list")):
+        raise WorkflowError("foreach 的 list 必须是变量名")
+    if not _identifier(config.get("item")):
+        raise WorkflowError("foreach 的 item 必须是变量名")
+    if config.get("item") == config.get("list"):
+        raise WorkflowError("foreach 的 item 不能和 list 同名")
+    into = config.get("into")
+    if into is not None:
+        if not _identifier(into):
+            raise WorkflowError("foreach 的 into 必须是变量名")
+        if into in {config.get("list"), config.get("item")}:
+            raise WorkflowError("foreach 的 into 不能和 list 或 item 同名")
+    maximum = config.get("max")
+    if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 20:
+        raise WorkflowError("foreach 的 max 必须是 1 到 20 的整数")
+    expression = config.get("expression")
+    if expression is None:
+        return
+    if not isinstance(expression, str) or not expression.strip():
+        raise WorkflowError("foreach 的 expression 必须是非空字符串")
+    try:
+        Parser(expression).parse()
+    except ExprError as exc:
+        raise WorkflowError(str(exc)) from exc
+
+
+def _put_back(context: dict, key: str, previous) -> None:
+    if previous is _MISSING:
+        context.pop(key, None)
+    else:
+        context[key] = previous
 
 
 def _switch_label(when):
@@ -335,7 +377,7 @@ def _restore_context(node, output, context) -> None:
                 context[key] = config.get("value")
             _context_size(context)
         return
-    if kind == "http":
+    if kind in {"http", "foreach"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -393,6 +435,44 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         except ExprError as exc:
             raise WorkflowError(str(exc)) from exc
         return {"value": value, "matched": _case_key(value)}
+    if kind == "foreach":
+        list_name = config.get("list")
+        item_name = config.get("item")
+        if list_name not in context:
+            raise WorkflowError(f"上下文没有变量 {list_name}")
+        items = context[list_name]
+        if not isinstance(items, list):
+            raise WorkflowError("foreach 的 list 必须是列表")
+        maximum = config.get("max")
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or len(items) > maximum:
+            raise WorkflowError("foreach 超过最大次数")
+        expression = config.get("expression")
+        previous = context[item_name] if item_name in context else _MISSING
+        collected = []
+        try:
+            for value in items:
+                context[item_name] = value
+                if isinstance(expression, str):
+                    try:
+                        collected.append(evaluate(expression, context))
+                    except ExprError as exc:
+                        raise WorkflowError(str(exc)) from exc
+                else:
+                    collected.append(value)
+        except WorkflowError:
+            _put_back(context, item_name, previous)
+            raise
+        written = {}
+        if items:
+            written[item_name] = context[item_name]
+        else:
+            _put_back(context, item_name, previous)
+        into_name = config.get("into")
+        if isinstance(into_name, str):
+            context[into_name] = collected
+            written[into_name] = collected
+        _context_size(context)
+        return {"count": len(collected), "context": written}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

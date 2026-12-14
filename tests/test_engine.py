@@ -1,6 +1,7 @@
 import pytest
 
 from workflow_hub.engine import NodeFailed, WorkflowError, dry_run, execute, parse_workflow
+from workflow_hub.i18n import localize_error
 
 LINEAR = """
 name: linear
@@ -376,3 +377,97 @@ def test_switch_selects_one_branch_and_skips_the_rest():
         parse_workflow(SWITCH.replace("when: email", "when: true", 1))
     with pytest.raises(WorkflowError, match="expression"):
         parse_workflow(SWITCH.replace("expression: channel", "expression: ''"))
+
+
+EACH = """
+name: each
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: each
+    type: foreach
+    config:
+      list: names
+      item: name
+      max: 3
+      into: flags
+      expression: "name == 'a'"
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - id: review
+    type: approval
+  - {id: end, type: end}
+edges:
+  - {from: start, to: each}
+  - {from: each, to: after}
+  - {from: after, to: review}
+  - {from: review, to: end}
+"""
+
+
+def test_foreach_collects_each_item_until_max():
+    workflow = parse_workflow(EACH)
+    done = execute(workflow, {"names": ["a", "b", "a"]}, approvals={"review": True})
+    assert done["status"] == "succeeded"
+    assert done["context"]["flags"] == [True, False, True]
+    assert done["context"]["name"] == "a"
+    assert done["context"]["once"] == "done"
+    assert sum(1 for item in done["logs"] if item["node"] == "after") == 1
+    each_log = next(item for item in done["logs"] if item["node"] == "each")
+    assert each_log["output"]["count"] == 3
+
+    paused = execute(workflow, {"names": ["b"]})
+    assert paused["status"] == "paused"
+    assert paused["context"]["flags"] == [False]
+    prior = {item["node"]: item["output"] for item in paused["logs"] if item["status"] == "succeeded"}
+    resumed = execute(workflow, approvals={"review": True}, prior=prior)
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["flags"] == [False]
+    assert resumed["context"]["name"] == "b"
+
+    empty = execute(workflow, {"names": []}, approvals={"review": True})
+    assert empty["status"] == "succeeded"
+    assert empty["context"]["flags"] == []
+    assert "name" not in empty["context"]
+
+    copied = parse_workflow("""
+    name: copy-items
+    version: 1
+    nodes:
+      - {id: start, type: start}
+      - id: each
+        type: foreach
+        config: {list: names, item: name, max: 3, into: flags}
+      - {id: end, type: end}
+    edges:
+      - {from: start, to: each}
+      - {from: each, to: end}
+    """)
+    assert execute(copied, {"names": ["a", "b"]})["context"]["flags"] == ["a", "b"]
+
+    too_long = execute(workflow, {"names": ["a", "b", "c", "d"]}, approvals={"review": True})
+    assert too_long["status"] == "failed"
+    assert "最大次数" in too_long["error"]
+    assert "flags" not in too_long["context"]
+    assert "name" not in too_long["context"]
+    assert too_long["states"]["after"] == "pending" or too_long["states"]["after"] == "skipped"
+    assert localize_error(too_long["error"], "en") == "A foreach node exceeded its max iterations"
+
+    not_list = execute(workflow, {"names": "ab"}, approvals={"review": True})
+    assert not_list["status"] == "failed"
+    assert "列表" in not_list["error"]
+    missing = execute(workflow, {}, approvals={"review": True})
+    assert missing["status"] == "failed"
+    assert "names" in missing["error"]
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("foreach") == 1
+
+    with pytest.raises(WorkflowError, match="1 到 20"):
+        parse_workflow(EACH.replace("max: 3", "max: 21"))
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(EACH.replace("item: name", "item: names"))
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(EACH.replace("list: names", "list: 1"))
