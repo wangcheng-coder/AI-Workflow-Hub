@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "delay", "approval", "shell", "agent"}
 
 
 class WorkflowError(ValueError):
@@ -46,6 +46,7 @@ def validate(data: dict) -> None:
     if not isinstance(nodes, list) or not 1 <= len(nodes) <= 100:
         raise WorkflowError("节点数量必须在 1 到 100")
     ids = []
+    types = {}
     for node in nodes:
         if not isinstance(node, dict) or not isinstance(node.get("id"), str) or not node["id"]:
             raise WorkflowError("节点 id 必须是非空字符串")
@@ -58,7 +59,12 @@ def validate(data: dict) -> None:
         timeout = config.get("timeout_seconds", 30)
         if not isinstance(timeout, (int, float)) or not 0 < float(timeout) <= 300:
             raise WorkflowError("timeout_seconds 必须大于 0 且不超过 300")
+        if node.get("type") == "switch":
+            expression = config.get("expression")
+            if not isinstance(expression, str) or not expression.strip():
+                raise WorkflowError("switch 需要 expression")
         ids.append(node["id"])
+        types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
         raise WorkflowError("节点 id 不能重复")
     declared = data.get("inputs") or []
@@ -84,14 +90,27 @@ def validate(data: dict) -> None:
         if source not in known or target not in known:
             raise WorkflowError("边引用了不存在的节点")
         when = edge.get("when")
-        if when is True:
-            edge["when"] = "true"
-        elif when is False:
-            edge["when"] = "false"
-        when = edge.get("when")
-        if when not in (None, "true", "false"):
-            raise WorkflowError("边的 when 只能是 true 或 false")
+        if types[source] == "switch":
+            edge["when"] = _switch_label(when)
+        else:
+            if when is True:
+                edge["when"] = "true"
+            elif when is False:
+                edge["when"] = "false"
+            when = edge.get("when")
+            if when not in (None, "true", "false"):
+                raise WorkflowError("边的 when 只能是 true 或 false")
         graph[source].append(target)
+    grouped = defaultdict(list)
+    for edge in edges:
+        if types[edge["from"]] == "switch":
+            grouped[edge["from"]].append(edge.get("when"))
+    for labels in grouped.values():
+        if sum(label is None for label in labels) > 1:
+            raise WorkflowError("switch 只能有一条默认边")
+        concrete = [label for label in labels if label is not None]
+        if len(concrete) != len(set(concrete)):
+            raise WorkflowError("switch 的匹配值不能重复")
     if _cycle(graph):
         raise WorkflowError("工作流不允许循环")
 
@@ -108,6 +127,39 @@ def _cycle(graph: dict) -> bool:
         return False
 
     return any(walk(node) for node in graph if color.get(node) != 2)
+
+
+def _switch_label(when):
+    """switch 的 when 是匹配值。省略表示默认边。布尔留给 condition。"""
+    if when is None:
+        return None
+    if isinstance(when, bool):
+        raise WorkflowError("switch 的 when 要写成匹配值，不能用布尔")
+    if isinstance(when, (int, float)):
+        if isinstance(when, float) and not when.is_integer():
+            return str(when)
+        return str(int(when))
+    if isinstance(when, str) and when.strip():
+        return when.strip()
+    raise WorkflowError("switch 的 when 必须是非空字符串或省略")
+
+
+def _case_key(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not value.is_integer():
+            return str(value)
+        return str(int(value))
+    if isinstance(value, str):
+        return value
+    raise WorkflowError("switch 的结果必须是字符串、数字或布尔")
+
+
+def _switch_branch(matched, edges):
+    if any(edge.get("when") == matched for edge in edges):
+        return matched
+    return None
 
 
 _URL_VAR = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
@@ -236,6 +288,8 @@ def execute(workflow: dict, inputs: dict | None = None, transport=None, resolver
             retry = int((config.get("retry") or {}).get("max") or 0)
             try:
                 output = _run_node(node, context, transport, resolver, approvals, provider)
+                if node["type"] == "switch":
+                    output["branch"] = _switch_branch(output.get("matched"), outgoing[node_id])
                 attempts[node_id] += 1
                 states[node_id] = "succeeded"
                 completed.add(node_id)
@@ -291,6 +345,16 @@ def _restore_context(node, output, context) -> None:
 
 
 def _activate(node, output, edges, activated) -> None:
+    if node["type"] == "switch":
+        branch = output.get("branch")
+        for edge in edges:
+            when = edge.get("when")
+            if branch is None:
+                if when is None:
+                    activated.add(edge["to"])
+            elif when == branch:
+                activated.add(edge["to"])
+        return
     if node["type"] == "condition":
         value = bool(output.get("value"))
         for edge in edges:
@@ -323,6 +387,12 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         except ExprError as exc:
             raise WorkflowError(str(exc)) from exc
         return {"value": value}
+    if kind == "switch":
+        try:
+            value = evaluate(config.get("expression") or "false", context)
+        except ExprError as exc:
+            raise WorkflowError(str(exc)) from exc
+        return {"value": value, "matched": _case_key(value)}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

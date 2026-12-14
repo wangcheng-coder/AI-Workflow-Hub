@@ -1,6 +1,6 @@
 import pytest
 
-from workflow_hub.engine import NodeFailed, WorkflowError, execute, parse_workflow
+from workflow_hub.engine import NodeFailed, WorkflowError, dry_run, execute, parse_workflow
 
 LINEAR = """
 name: linear
@@ -261,3 +261,118 @@ def test_script_can_copy_an_existing_variable():
     assert done["context"]["alias"] == "example.com"
     missing = execute(workflow, {})
     assert missing["status"] == "failed"
+
+
+SWITCH = """
+name: route
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: route
+    type: switch
+    config: {expression: channel}
+  - id: mail
+    type: script
+    config: {action: set, key: via, value: email}
+  - id: sms
+    type: http
+    config: {url: https://example.com/sms}
+  - id: other
+    type: script
+    config: {action: set, key: via, value: other}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: route}
+  - {from: route, to: mail, when: email}
+  - {from: route, to: sms, when: sms}
+  - {from: route, to: other}
+  - {from: mail, to: end}
+  - {from: sms, to: end}
+  - {from: other, to: end}
+"""
+
+
+def test_switch_selects_one_branch_and_skips_the_rest():
+    calls = {"n": 0}
+
+    def transport(method, url, timeout):
+        calls["n"] += 1
+        return {}
+
+    workflow = parse_workflow(SWITCH)
+    email = execute(workflow, {"channel": "email"}, transport=transport, resolver=lambda host: ["93.184.216.34"])
+    assert email["status"] == "succeeded"
+    assert email["context"]["via"] == "email"
+    assert email["states"]["sms"] == "skipped"
+    assert email["states"]["other"] == "skipped"
+    assert calls["n"] == 0
+    route_log = next(item for item in email["logs"] if item["node"] == "route")
+    assert route_log["output"]["matched"] == "email"
+    assert route_log["output"]["branch"] == "email"
+
+    other = execute(workflow, {"channel": "push"}, transport=transport, resolver=lambda host: ["93.184.216.34"])
+    assert other["status"] == "succeeded"
+    assert other["context"]["via"] == "other"
+    assert other["states"]["mail"] == "skipped"
+    assert other["states"]["sms"] == "skipped"
+    assert calls["n"] == 0
+
+    sms = execute(workflow, {"channel": "sms"}, transport=transport, resolver=lambda host: ["93.184.216.34"])
+    assert sms["status"] == "succeeded"
+    assert sms["states"]["mail"] == "skipped"
+    assert sms["states"]["other"] == "skipped"
+    assert calls["n"] == 1
+
+    missing = execute(workflow, {})
+    assert missing["status"] == "failed"
+    assert "channel" in missing["error"]
+
+    numbered = parse_workflow("""
+    name: numbered
+    version: 1
+    nodes:
+      - {id: start, type: start}
+      - id: route
+        type: switch
+        config: {expression: count}
+      - id: two
+        type: script
+        config: {action: set, key: picked, value: two}
+      - {id: end, type: end}
+    edges:
+      - {from: start, to: route}
+      - {from: route, to: two, when: 2}
+      - {from: two, to: end}
+    """)
+    assert execute(numbered, {"count": 2})["context"]["picked"] == "two"
+    missed = execute(numbered, {"count": 3})
+    assert missed["status"] == "failed"
+    assert missed["states"]["two"] == "skipped"
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert plan["network"] is False
+    assert "switch" in [step["type"] for step in plan["steps"]]
+
+    with pytest.raises(WorkflowError, match="默认边"):
+        parse_workflow("""
+        name: two-defaults
+        version: 1
+        nodes:
+          - {id: start, type: start}
+          - id: route
+            type: switch
+            config: {expression: channel}
+          - {id: a, type: end}
+          - {id: b, type: end}
+        edges:
+          - {from: start, to: route}
+          - {from: route, to: a}
+          - {from: route, to: b}
+        """)
+    with pytest.raises(WorkflowError, match="不能重复"):
+        parse_workflow(SWITCH.replace("when: sms", "when: email", 1))
+    with pytest.raises(WorkflowError, match="布尔"):
+        parse_workflow(SWITCH.replace("when: email", "when: true", 1))
+    with pytest.raises(WorkflowError, match="expression"):
+        parse_workflow(SWITCH.replace("expression: channel", "expression: ''"))
