@@ -1197,3 +1197,87 @@ def test_emit_appends_a_literal_message_to_the_log():
     assert plan["executed"] is False
     assert [step["type"] for step in plan["steps"]].count("emit") == 1
     assert localize_error("emit 的 into 必须是列表", "en") == "An emit into value must be a list"
+
+
+FILTER = """
+name: keep-positive
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: keep
+    type: filter
+    config:
+      list: nums
+      item: n
+      max: 4
+      into: kept
+      expression: "n > 0"
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: keep}
+  - {from: keep, to: after}
+  - {from: after, to: end}
+"""
+
+
+def test_filter_keeps_items_whose_expression_is_true():
+    workflow = parse_workflow(FILTER)
+    done = execute(workflow, {"nums": [1, 0, 2, -3], "n": "old", "kept": ["stale"]})
+    assert done["status"] == "succeeded"
+    assert done["context"]["nums"] == [1, 0, 2, -3]
+    assert done["context"]["kept"] == [1, 2]
+    assert done["context"]["n"] == "old"
+    assert done["context"]["once"] == "done"
+    assert sum(1 for item in done["logs"] if item["node"] == "after") == 1
+    kept = next(item for item in done["logs"] if item["node"] == "keep")
+    assert kept["output"]["count"] == 2
+    assert kept["output"]["context"] == {"kept": [1, 2]}
+    assert done["shell_executed"] is False
+
+    empty = execute(workflow, {"nums": [], "n": "old"})
+    assert empty["status"] == "succeeded"
+    assert empty["context"]["kept"] == []
+    assert empty["context"]["n"] == "old"
+
+    absent = execute(workflow, {"nums": []})
+    assert absent["context"]["kept"] == []
+    assert "n" not in absent["context"]
+
+    missing = execute(workflow, {"n": "old", "kept": ["stale"]})
+    assert missing["status"] == "failed"
+    assert "kept" not in missing["context"] or missing["context"]["kept"] == ["stale"]
+    assert missing["context"]["kept"] == ["stale"]
+    assert missing["context"]["n"] == "old"
+    assert "上下文没有变量 nums" in missing["error"]
+
+    bad = execute(workflow, {"nums": 1, "kept": ["stale"], "n": "old"})
+    assert bad["status"] == "failed"
+    assert bad["context"]["kept"] == ["stale"]
+    assert bad["context"]["n"] == "old"
+
+    too_long = execute(workflow, {"nums": [1, 2, 3, 4, 5], "kept": ["stale"], "n": "old"})
+    assert too_long["status"] == "failed"
+    assert too_long["context"]["kept"] == ["stale"]
+    assert too_long["context"]["n"] == "old"
+    assert too_long["error"] == "filter 超过最大次数"
+
+    broken = parse_workflow(FILTER.replace('expression: "n > 0"', 'expression: "n > label"'))
+    failed = execute(broken, {"nums": [1], "label": "x", "kept": ["stale"], "n": "old"})
+    assert failed["status"] == "failed"
+    assert failed["context"]["kept"] == ["stale"]
+    assert failed["context"]["n"] == "old"
+    assert "比较的类型不一致" in failed["error"]
+
+    with pytest.raises(WorkflowError, match="expression"):
+        parse_workflow(FILTER.replace('expression: "n > 0"', 'expression: ""'))
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(FILTER.replace("item: n", "item: nums"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert plan["network"] is False
+    assert [step["type"] for step in plan["steps"]].count("filter") == 1
+    assert localize_error("filter 超过最大次数", "en") == "A filter node exceeded its max iterations"

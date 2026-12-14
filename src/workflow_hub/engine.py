@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -71,6 +71,8 @@ def validate(data: dict) -> None:
             _check_assert(config)
         if node.get("type") == "map":
             _check_map(config)
+        if node.get("type") == "filter":
+            _check_filter(config)
         if node.get("type") == "vars":
             _check_vars(config)
         if node.get("type") == "try":
@@ -219,6 +221,30 @@ def _check_map(config: dict) -> None:
     expression = config.get("expression")
     if not isinstance(expression, str) or not expression.strip():
         raise WorkflowError("map 需要 expression")
+    try:
+        Parser(expression).parse()
+    except ExprError as exc:
+        raise WorkflowError(str(exc)) from exc
+
+
+def _check_filter(config: dict) -> None:
+    """按表达式留下列表里的项。表达式失败或超过 max 时不写入 into，循环变量也不留下。"""
+    if not _identifier(config.get("list")):
+        raise WorkflowError("filter 的 list 必须是变量名")
+    if not _identifier(config.get("item")):
+        raise WorkflowError("filter 的 item 必须是变量名")
+    if config.get("item") == config.get("list"):
+        raise WorkflowError("filter 的 item 不能和 list 同名")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("filter 的 into 必须是变量名")
+    if config.get("into") in {config.get("list"), config.get("item")}:
+        raise WorkflowError("filter 的 into 不能和 list 或 item 同名")
+    maximum = config.get("max")
+    if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 20:
+        raise WorkflowError("filter 的 max 必须是 1 到 20 的整数")
+    expression = config.get("expression")
+    if not isinstance(expression, str) or not expression.strip():
+        raise WorkflowError("filter 需要 expression")
     try:
         Parser(expression).parse()
     except ExprError as exc:
@@ -577,7 +603,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "merge", "throttle", "choice", "coalesce", "emit"}:
+    if kind in {"http", "foreach", "map", "filter", "merge", "throttle", "choice", "coalesce", "emit"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -735,6 +761,36 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = collected
         _context_size(context)
         return {"count": len(collected), "context": {into_name: collected}}
+    if kind == "filter":
+        list_name = config.get("list")
+        item_name = config.get("item")
+        into_name = config.get("into")
+        if list_name not in context:
+            raise WorkflowError(f"上下文没有变量 {list_name}")
+        items = context[list_name]
+        if not isinstance(items, list):
+            raise WorkflowError("filter 的 list 必须是列表")
+        maximum = config.get("max")
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or len(items) > maximum:
+            raise WorkflowError("filter 超过最大次数")
+        expression = config.get("expression")
+        previous = context[item_name] if item_name in context else _MISSING
+        kept = []
+        try:
+            for value in items:
+                context[item_name] = value
+                try:
+                    if evaluate(expression, context):
+                        kept.append(value)
+                except ExprError as exc:
+                    raise WorkflowError(str(exc)) from exc
+        except WorkflowError:
+            _put_back(context, item_name, previous)
+            raise
+        _put_back(context, item_name, previous)
+        context[into_name] = kept
+        _context_size(context)
+        return {"count": len(kept), "context": {into_name: kept}}
     if kind == "vars":
         action = config.get("action")
         key = config.get("key") or ""
