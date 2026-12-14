@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "trace", "debounce", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "trace", "debounce", "clamp", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -93,6 +93,8 @@ def validate(data: dict) -> None:
             _check_trace(config)
         if node.get("type") == "debounce":
             _check_debounce(config)
+        if node.get("type") == "clamp":
+            _check_clamp(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -351,6 +353,24 @@ def _check_debounce(config: dict) -> None:
         raise WorkflowError("debounce 的 into 必须是变量名")
     if config.get("into") == config.get("list"):
         raise WorkflowError("debounce 的 into 不能和 list 同名")
+
+
+def _check_clamp(config: dict) -> None:
+    """把整数收进 min 和 max。不执行表达式，布尔值不算整数。"""
+    if not _identifier(config.get("from")):
+        raise WorkflowError("clamp 的 from 必须是变量名")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("clamp 的 into 必须是变量名")
+    if config.get("into") == config.get("from"):
+        raise WorkflowError("clamp 的 into 不能和 from 同名")
+    low = config.get("min")
+    high = config.get("max")
+    if isinstance(low, bool) or not isinstance(low, int):
+        raise WorkflowError("clamp 的 min 必须是整数")
+    if isinstance(high, bool) or not isinstance(high, int):
+        raise WorkflowError("clamp 的 max 必须是整数")
+    if low > high:
+        raise WorkflowError("clamp 的 min 不能大于 max")
 
 
 def _check_emit(config: dict) -> None:
@@ -648,7 +668,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "filter", "merge", "throttle", "choice", "coalesce", "emit", "debounce"}:
+    if kind in {"http", "foreach", "map", "filter", "merge", "throttle", "choice", "coalesce", "emit", "debounce", "clamp"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -973,6 +993,20 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = kept
         _context_size(context)
         return {"kept": len(kept), "dropped": len(items) - len(kept), "context": {into_name: kept}}
+    if kind == "clamp":
+        source_name = config.get("from")
+        into_name = config.get("into")
+        if source_name not in context:
+            raise WorkflowError(f"上下文没有变量 {source_name}")
+        value = context[source_name]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise WorkflowError("clamp 的值必须是整数")
+        low = config.get("min")
+        high = config.get("max")
+        clamped = min(max(value, low), high)
+        context[into_name] = clamped
+        _context_size(context)
+        return {"clamped": clamped, "context": {into_name: clamped}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

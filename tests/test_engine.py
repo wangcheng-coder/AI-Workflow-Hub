@@ -1505,3 +1505,70 @@ def test_debounce_collapses_only_adjacent_equal_items():
     assert plan["executed"] is False
     assert [step["type"] for step in plan["steps"]].count("debounce") == 1
     assert localize_error("debounce 的 list 必须是列表", "en") == "A debounce list must be a list"
+
+
+CLAMP = """
+name: bound
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: bound
+    type: clamp
+    config: {from: raw, into: kept, min: 0, max: 3}
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: bound}
+  - {from: bound, to: after}
+  - {from: after, to: end}
+"""
+
+
+def test_clamp_limits_an_integer_and_rejects_other_types():
+    workflow = parse_workflow(CLAMP)
+    high = execute(workflow, {"raw": 10, "kept": "stale"})
+    assert high["status"] == "succeeded"
+    assert high["context"]["raw"] == 10
+    assert high["context"]["kept"] == 3
+    assert high["context"]["once"] == "done"
+    assert next(item for item in high["logs"] if item["node"] == "bound")["output"]["clamped"] == 3
+
+    low = execute(workflow, {"raw": -4})
+    assert low["status"] == "succeeded"
+    assert low["context"]["kept"] == 0
+    assert low["context"]["raw"] == -4
+
+    inside = execute(workflow, {"raw": 2})
+    assert inside["context"]["kept"] == 2
+    assert inside["shell_executed"] is False
+
+    flag = execute(workflow, {"raw": True, "kept": "stale"})
+    assert flag["status"] == "failed"
+    assert flag["context"]["kept"] == "stale"
+    assert flag["context"]["raw"] is True
+
+    decimal = execute(workflow, {"raw": 1.5, "kept": "stale"})
+    assert decimal["status"] == "failed"
+    assert decimal["context"]["kept"] == "stale"
+
+    missing = execute(workflow, {"kept": "stale"})
+    assert missing["status"] == "failed"
+    assert missing["context"]["kept"] == "stale"
+
+    resumed = execute(workflow, {}, prior={"bound": {"context": {"kept": 1}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["kept"] == 1
+
+    with pytest.raises(WorkflowError, match="大于"):
+        parse_workflow(CLAMP.replace("min: 0", "min: 4"))
+    with pytest.raises(WorkflowError, match="整数"):
+        parse_workflow(CLAMP.replace("min: 0", "min: true"))
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(CLAMP.replace("into: kept", "into: raw"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("clamp") == 1
+    assert localize_error("clamp 的值必须是整数", "en") == "A clamp value must be an integer"
