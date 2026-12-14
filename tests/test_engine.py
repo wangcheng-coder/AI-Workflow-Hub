@@ -1148,3 +1148,52 @@ def test_coalesce_keeps_the_first_present_value_including_zero():
     assert plan["executed"] is False
     assert [step["type"] for step in plan["steps"]].count("coalesce") == 1
     assert localize_error("coalesce 的 from 不能重复", "en") == "A coalesce from list cannot repeat a name"
+
+
+EMIT = """
+name: event-log
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: note
+    type: emit
+    config: {into: events, message: "1 == 0"}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: note}
+  - {from: note, to: end}
+"""
+
+
+def test_emit_appends_a_literal_message_to_the_log():
+    workflow = parse_workflow(EMIT)
+    done = execute(workflow, {"events": ["start"]})
+    assert done["status"] == "succeeded"
+    assert done["context"]["events"] == ["start", "1 == 0"]
+    noted = next(item for item in done["logs"] if item["node"] == "note")
+    assert noted["output"]["emitted"] == "1 == 0"
+    assert noted["output"]["count"] == 2
+    assert done["shell_executed"] is False
+
+    fresh = execute(workflow, {})
+    assert fresh["status"] == "succeeded"
+    assert fresh["context"]["events"] == ["1 == 0"]
+
+    bad = execute(workflow, {"events": "log"})
+    assert bad["status"] == "failed"
+    assert bad["context"]["events"] == "log"
+    assert "必须是列表" in bad["error"]
+
+    resumed = execute(workflow, {}, prior={"note": {"context": {"events": ["kept"]}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["events"] == ["kept"]
+
+    with pytest.raises(WorkflowError, match="非空字符串"):
+        parse_workflow(EMIT.replace('message: "1 == 0"', 'message: "   "'))
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(EMIT.replace("into: events", "into: bad-name"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("emit") == 1
+    assert localize_error("emit 的 into 必须是列表", "en") == "An emit into value must be a list"

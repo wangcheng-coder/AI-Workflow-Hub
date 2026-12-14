@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -83,6 +83,8 @@ def validate(data: dict) -> None:
             _check_choice(config)
         if node.get("type") == "coalesce":
             _check_coalesce(config)
+        if node.get("type") == "emit":
+            _check_emit(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -283,6 +285,15 @@ def _check_coalesce(config: dict) -> None:
         raise WorkflowError("coalesce 的 into 必须是变量名")
     if config.get("into") in set(names):
         raise WorkflowError("coalesce 的 into 不能和 from 同名")
+
+
+def _check_emit(config: dict) -> None:
+    """把一行说明追加到列表变量。不执行这段文字。"""
+    if not _identifier(config.get("into")):
+        raise WorkflowError("emit 的 into 必须是变量名")
+    message = config.get("message")
+    if not isinstance(message, str) or not message.strip() or any(char in message for char in "\r\n"):
+        raise WorkflowError("emit 的 message 必须是非空字符串")
 
 
 def _check_try(config: dict) -> None:
@@ -566,7 +577,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "merge", "throttle", "choice", "coalesce"}:
+    if kind in {"http", "foreach", "map", "merge", "throttle", "choice", "coalesce", "emit"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -805,6 +816,22 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = chosen
         _context_size(context)
         return {"found": chosen_name is not None, "from": chosen_name, "context": {into_name: chosen}}
+    if kind == "emit":
+        into_name = config.get("into")
+        message = config.get("message")
+        if not isinstance(message, str) or not message.strip():
+            raise WorkflowError("emit 的 message 必须是非空字符串")
+        if into_name in context:
+            current = context[into_name]
+            if not isinstance(current, list):
+                raise WorkflowError("emit 的 into 必须是列表")
+            log = list(current)
+        else:
+            log = []
+        log.append(message)
+        context[into_name] = log
+        _context_size(context)
+        return {"emitted": message, "count": len(log), "context": {into_name: log}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")
