@@ -1382,3 +1382,67 @@ def test_trace_records_a_literal_line_without_changing_context():
     assert localize_error("trace 的 message 必须是一行不超过 200 个字符的非空文字", "en") == (
         "A trace message must be one non-empty line of at most 200 characters"
     )
+
+
+BREAK = """
+name: stop-early
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: each
+    type: foreach
+    config:
+      list: nums
+      item: n
+      max: 5
+      into: kept
+      expression: "n"
+      break: "n > 2"
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: each}
+  - {from: each, to: after}
+  - {from: after, to: end}
+"""
+
+
+def test_foreach_break_stops_before_the_matching_item():
+    workflow = parse_workflow(BREAK)
+    done = execute(workflow, {"nums": [1, 2, 9, "bad"], "n": "old", "kept": ["stale"]})
+    assert done["status"] == "succeeded"
+    assert done["context"]["kept"] == [1, 2]
+    assert done["context"]["nums"] == [1, 2, 9, "bad"]
+    assert done["context"]["n"] == 9
+    assert done["context"]["once"] == "done"
+    assert sum(1 for item in done["logs"] if item["node"] == "after") == 1
+    each_log = next(item for item in done["logs"] if item["node"] == "each")
+    assert each_log["output"]["stopped"] is True
+    assert each_log["output"]["count"] == 2
+    assert done["shell_executed"] is False
+
+    first = execute(workflow, {"nums": [3], "n": "old", "kept": ["stale"]})
+    assert first["status"] == "succeeded"
+    assert first["context"]["kept"] == []
+    assert first["context"]["n"] == 3
+
+    whole = execute(workflow, {"nums": [1, 2], "n": "old"})
+    assert whole["status"] == "succeeded"
+    assert whole["context"]["kept"] == [1, 2]
+    assert whole["context"]["n"] == 2
+    assert next(item for item in whole["logs"] if item["node"] == "each")["output"]["stopped"] is False
+
+    broken = parse_workflow(BREAK.replace('break: "n > 2"', 'break: "n > label"'))
+    failed = execute(broken, {"nums": [1], "label": "x", "kept": ["stale"], "n": "old"})
+    assert failed["status"] == "failed"
+    assert failed["context"]["kept"] == ["stale"]
+    assert failed["context"]["n"] == "old"
+
+    with pytest.raises(WorkflowError, match="break"):
+        parse_workflow(BREAK.replace('break: "n > 2"', 'break: "   "'))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert localize_error("foreach 的 break 必须是非空字符串", "en") == "A foreach break expression must be a non-empty string"

@@ -197,12 +197,20 @@ def _check_foreach(config: dict) -> None:
     if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 20:
         raise WorkflowError("foreach 的 max 必须是 1 到 20 的整数")
     expression = config.get("expression")
-    if expression is None:
+    if expression is not None:
+        if not isinstance(expression, str) or not expression.strip():
+            raise WorkflowError("foreach 的 expression 必须是非空字符串")
+        try:
+            Parser(expression).parse()
+        except ExprError as exc:
+            raise WorkflowError(str(exc)) from exc
+    brake = config.get("break")
+    if brake is None:
         return
-    if not isinstance(expression, str) or not expression.strip():
-        raise WorkflowError("foreach 的 expression 必须是非空字符串")
+    if not isinstance(brake, str) or not brake.strip():
+        raise WorkflowError("foreach 的 break 必须是非空字符串")
     try:
-        Parser(expression).parse()
+        Parser(brake).parse()
     except ExprError as exc:
         raise WorkflowError(str(exc)) from exc
 
@@ -726,11 +734,20 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         if isinstance(maximum, bool) or not isinstance(maximum, int) or len(items) > maximum:
             raise WorkflowError("foreach 超过最大次数")
         expression = config.get("expression")
+        break_expr = config.get("break")
         previous = context[item_name] if item_name in context else _MISSING
         collected = []
+        stopped = False
         try:
             for value in items:
                 context[item_name] = value
+                if isinstance(break_expr, str):
+                    try:
+                        if evaluate(break_expr, context):
+                            stopped = True
+                            break
+                    except ExprError as exc:
+                        raise WorkflowError(str(exc)) from exc
                 if isinstance(expression, str):
                     try:
                         collected.append(evaluate(expression, context))
@@ -751,7 +768,10 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
             context[into_name] = collected
             written[into_name] = collected
         _context_size(context)
-        return {"count": len(collected), "context": written}
+        output = {"count": len(collected), "context": written}
+        if isinstance(break_expr, str):
+            output["stopped"] = stopped
+        return output
     if kind == "map":
         list_name = config.get("list")
         item_name = config.get("item")

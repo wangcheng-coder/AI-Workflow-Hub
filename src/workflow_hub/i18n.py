@@ -130,6 +130,7 @@ EN = {
     "foreach 的 into 不能和 list 或 item 同名": "A foreach into cannot use the same name as list or item",
     "foreach 的 max 必须是 1 到 20 的整数": "A foreach max must be an integer from 1 to 20",
     "foreach 的 expression 必须是非空字符串": "A foreach expression must be a non-empty string",
+    "foreach 的 break 必须是非空字符串": "A foreach break expression must be a non-empty string",
     "foreach 的 list 必须是列表": "A foreach list must be a list",
     "foreach 超过最大次数": "A foreach node exceeded its max iterations",
     "map 的 list 必须是变量名": "A map list must be a variable name",
