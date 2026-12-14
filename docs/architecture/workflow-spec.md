@@ -23,7 +23,7 @@ edges:
 
 可选的 `inputs` 是列表。每一项要有合法标识符 `name`。`required: true` 的输入在执行前必须出现；空跑只检查定义，不要求已经赋值。
 
-节点类型：`start`、`end`、`condition`、`switch`、`foreach`、`map`、`assert`、`vars`、`try`、`join`、`merge`、`throttle`、`choice`、`script`、`http`、`delay`、`approval`、`shell`、`agent`。
+节点类型：`start`、`end`、`condition`、`switch`、`foreach`、`map`、`assert`、`vars`、`try`、`join`、`merge`、`throttle`、`choice`、`coalesce`、`script`、`http`、`delay`、`approval`、`shell`、`agent`。
 
 `switch.config.expression` 使用同一套表达式。结果会转成字符串：布尔变成 `true` 或 `false`，整数值的数字去掉小数。从 switch 出发的边用 `when` 写出要匹配的值；省略 `when` 的边是默认边，每个 switch 最多一条。匹配到的边会执行，其余后继保持跳过。`when: true` 这种布尔值不能用于 switch。
 
@@ -44,6 +44,8 @@ edges:
 `throttle` 读取 `list` 指向的列表，把前 `max` 项原样写入 `into`。`max` 是 1 到 20 的整数。列表更长时，多出来的项不写入，这次运行仍然成功。列表不存在，或它不是列表时，这次运行失败，并且不写入 `into`。它不执行列表里的文本。空跑不读取上下文。
 
 `choice` 读取 `list` 指向的列表，把一项原样写入 `into`。`index` 是从 0 开始的下标；省略时在这次运行里随机选一项。下标超出列表、列表为空、变量不存在或不是列表时，这次运行失败，并且不写入 `into`。它不执行取出的值。空跑不读取上下文。
+
+`coalesce` 的 `from` 是 1 到 10 个不重复的变量名。按这个顺序取第一个存在且不是 None 的值，原样写入 `into`。不存在的名字跳过。`0`、`false` 和空字符串会保留。全都没有时写入 None，这次运行仍然成功。它不执行这些值。空跑不读取上下文。
 
 `script.config.action` 只能是 `set`，并提供合法的 `key`。`http.config.url` 必须是 http 或 https，目标地址不能是内网。`shell` 不执行 `command`。`delay` 的 `seconds` 大于 `timeout_seconds` 时失败。`retry.max` 是额外重试次数，最大 5。
 

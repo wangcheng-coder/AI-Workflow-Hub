@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "choice", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -81,6 +81,8 @@ def validate(data: dict) -> None:
             _check_throttle(config)
         if node.get("type") == "choice":
             _check_choice(config)
+        if node.get("type") == "coalesce":
+            _check_coalesce(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -266,6 +268,21 @@ def _check_choice(config: dict) -> None:
     index = config.get("index")
     if isinstance(index, bool) or not isinstance(index, int) or index < 0:
         raise WorkflowError("choice 的 index 必须是非负整数")
+
+
+def _check_coalesce(config: dict) -> None:
+    """按 from 的顺序取第一个不是 None 的变量。缺失的名字跳过，不执行值。"""
+    names = config.get("from")
+    if not isinstance(names, list) or not 1 <= len(names) <= 10:
+        raise WorkflowError("coalesce 的 from 必须是 1 到 10 个变量名")
+    if any(not _identifier(name) for name in names):
+        raise WorkflowError("coalesce 的 from 必须是变量名")
+    if len(names) != len(set(names)):
+        raise WorkflowError("coalesce 的 from 不能重复")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("coalesce 的 into 必须是变量名")
+    if config.get("into") in set(names):
+        raise WorkflowError("coalesce 的 into 不能和 from 同名")
 
 
 def _check_try(config: dict) -> None:
@@ -549,7 +566,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "merge", "throttle", "choice"}:
+    if kind in {"http", "foreach", "map", "merge", "throttle", "choice", "coalesce"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -773,6 +790,21 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = chosen
         _context_size(context)
         return {"index": index, "context": {into_name: chosen}}
+    if kind == "coalesce":
+        names = config.get("from")
+        into_name = config.get("into")
+        if not isinstance(names, list):
+            raise WorkflowError("coalesce 的 from 必须是 1 到 10 个变量名")
+        chosen_name = None
+        chosen = None
+        for name in names:
+            if isinstance(name, str) and name in context and context[name] is not None:
+                chosen_name = name
+                chosen = context[name]
+                break
+        context[into_name] = chosen
+        _context_size(context)
+        return {"found": chosen_name is not None, "from": chosen_name, "context": {into_name: chosen}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

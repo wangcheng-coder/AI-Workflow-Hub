@@ -1090,3 +1090,61 @@ def test_choice_picks_by_index_or_at_random(monkeypatch):
     assert plan["executed"] is False
     assert [step["type"] for step in plan["steps"]].count("choice") == 1
     assert localize_error("choice 的 index 超出列表", "en") == "A choice index is outside the list"
+
+
+COALESCE = """
+name: first-value
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: pick
+    type: coalesce
+    config:
+      from: [missing, empty, zero, text]
+      into: picked
+  - {id: end, type: end}
+edges:
+  - {from: start, to: pick}
+  - {from: pick, to: end}
+"""
+
+
+def test_coalesce_keeps_the_first_present_value_including_zero():
+    workflow = parse_workflow(COALESCE)
+    done = execute(workflow, {"empty": None, "zero": 0, "text": "1 == 0", "picked": "old"})
+    assert done["status"] == "succeeded"
+    assert done["context"]["picked"] == 0
+    assert done["context"]["text"] == "1 == 0"
+    picked = next(item for item in done["logs"] if item["node"] == "pick")
+    assert picked["output"]["found"] is True
+    assert picked["output"]["from"] == "zero"
+    assert done["shell_executed"] is False
+
+    blank = execute(workflow, {"empty": None, "zero": None, "text": ""})
+    assert blank["status"] == "succeeded"
+    assert blank["context"]["picked"] == ""
+    assert next(item for item in blank["logs"] if item["node"] == "pick")["output"]["from"] == "text"
+
+    flag = execute(workflow, {"empty": None, "zero": False, "text": "later"})
+    assert flag["context"]["picked"] is False
+
+    none = execute(workflow, {"empty": None, "picked": "old"})
+    assert none["status"] == "succeeded"
+    assert none["context"]["picked"] is None
+    assert next(item for item in none["logs"] if item["node"] == "pick")["output"]["found"] is False
+
+    resumed = execute(workflow, {}, prior={"pick": {"context": {"picked": "kept"}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["picked"] == "kept"
+
+    with pytest.raises(WorkflowError, match="不能重复"):
+        parse_workflow(COALESCE.replace("from: [missing, empty, zero, text]", "from: [zero, zero]"))
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(COALESCE.replace("into: picked", "into: zero"))
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(COALESCE.replace("from: [missing, empty, zero, text]", "from: [bad-name]"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("coalesce") == 1
+    assert localize_error("coalesce 的 from 不能重复", "en") == "A coalesce from list cannot repeat a name"
