@@ -153,6 +153,8 @@ EN = {
     "try 的 ok 和 error 边不能重复": "A try node cannot repeat its ok or error edge",
     "try 的 when 只能是 ok、error 或省略": "A try when value must be ok, error, or omitted",
     "join 至少要有两条入边": "A join node needs at least two incoming edges",
+    "merge 的 from 必须是变量名": "A merge from value must be a variable name",
+    "merge 的 from 必须是映射": "A merge from value must be a mapping",
     "assert 需要 expression": "An assert node requires an expression",
     "assert 的 message 必须是非空字符串": "An assert message must be a non-empty string",
     "断言失败": "Assertion failed",

@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -74,6 +74,8 @@ def validate(data: dict) -> None:
             _check_vars(config)
         if node.get("type") == "try":
             _check_try(config)
+        if node.get("type") == "merge":
+            _check_merge(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -225,6 +227,12 @@ def _check_vars(config: dict) -> None:
         raise WorkflowError("vars 的 set 需要 value")
     if action == "unset" and "value" in config:
         raise WorkflowError("vars 的 unset 不能带 value")
+
+
+def _check_merge(config: dict) -> None:
+    """把映射里的标识符键写进上下文。不执行值，也不读取别的变量。"""
+    if not _identifier(config.get("from")):
+        raise WorkflowError("merge 的 from 必须是变量名")
 
 
 def _check_try(config: dict) -> None:
@@ -508,7 +516,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map"}:
+    if kind in {"http", "foreach", "map", "merge"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -680,6 +688,22 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
             context.pop(key, None)
             return {"unset": key, "removed": removed}
         raise SecurityError("vars 的 action 只能是 set 或 unset")
+    if kind == "merge":
+        source_name = config.get("from") or ""
+        if not isinstance(source_name, str) or not source_name.isidentifier():
+            raise WorkflowError("merge 的 from 必须是变量名")
+        if source_name not in context:
+            raise WorkflowError(f"上下文没有变量 {source_name}")
+        source = context[source_name]
+        if not isinstance(source, dict):
+            raise WorkflowError("merge 的 from 必须是映射")
+        written = {}
+        for key, value in source.items():
+            if isinstance(key, str) and key.isidentifier():
+                context[key] = value
+                written[key] = value
+        _context_size(context)
+        return {"merged": list(written), "count": len(written), "context": written}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

@@ -886,3 +886,78 @@ def test_join_waits_for_the_longer_branch():
     assert names.index("join") > names.index("left")
     assert names.index("join") > names.index("right")
     assert [step["type"] for step in plan["steps"]].count("join") == 1
+
+
+MERGE = """
+name: fold-context
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: fold
+    type: merge
+    config: {from: extra}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: fold}
+  - {from: fold, to: end}
+"""
+
+
+def test_merge_writes_identifier_keys_and_skips_the_rest():
+    workflow = parse_workflow(MERGE)
+    done = execute(
+        workflow,
+        {
+            "label": "old",
+            "extra": {
+                "label": "1 == 0",
+                "n": 2,
+                "ok": True,
+                "bag": {"x": 1},
+                "not-a-name": 9,
+                "1bad": 3,
+            },
+        },
+    )
+    assert done["status"] == "succeeded"
+    assert done["context"]["label"] == "1 == 0"
+    assert done["context"]["n"] == 2
+    assert done["context"]["ok"] is True
+    assert done["context"]["bag"] == {"x": 1}
+    assert done["context"]["extra"]["not-a-name"] == 9
+    assert "not-a-name" not in done["context"]
+    assert "1bad" not in done["context"]
+    folded = next(item for item in done["logs"] if item["node"] == "fold")
+    assert folded["output"]["merged"] == ["label", "n", "ok", "bag"]
+    assert folded["output"]["count"] == 4
+    assert done["shell_executed"] is False
+
+    empty = execute(workflow, {"extra": {}, "label": "old"})
+    assert empty["status"] == "succeeded"
+    assert empty["context"]["label"] == "old"
+    assert next(item for item in empty["logs"] if item["node"] == "fold")["output"]["count"] == 0
+
+    missing = execute(workflow, {"label": "old"})
+    assert missing["status"] == "failed"
+    assert missing["context"]["label"] == "old"
+    assert "n" not in missing["context"]
+    assert "上下文没有变量 extra" in missing["error"]
+
+    bad = execute(workflow, {"extra": ["a"], "label": "old"})
+    assert bad["status"] == "failed"
+    assert bad["context"]["label"] == "old"
+    assert "必须是映射" in bad["error"]
+
+    resumed = execute(workflow, {"extra": {}}, prior={"fold": {"context": {"label": "kept"}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["label"] == "kept"
+    assert resumed["states"]["fold"] == "succeeded"
+
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(MERGE.replace("from: extra", "from: bad-name"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert plan["network"] is False
+    assert [step["type"] for step in plan["steps"]].count("merge") == 1
+    assert localize_error("merge 的 from 必须是映射", "en") == "A merge from value must be a mapping"
