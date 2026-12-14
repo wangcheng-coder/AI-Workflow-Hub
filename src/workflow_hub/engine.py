@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -70,6 +70,8 @@ def validate(data: dict) -> None:
             _check_assert(config)
         if node.get("type") == "map":
             _check_map(config)
+        if node.get("type") == "vars":
+            _check_vars(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -190,6 +192,19 @@ def _check_map(config: dict) -> None:
         Parser(expression).parse()
     except ExprError as exc:
         raise WorkflowError(str(exc)) from exc
+
+
+def _check_vars(config: dict) -> None:
+    """写入或删除一个上下文变量。不执行代码，也不从别的变量复制。"""
+    action = config.get("action")
+    if action not in {"set", "unset"}:
+        raise WorkflowError("vars 的 action 只能是 set 或 unset")
+    if not _identifier(config.get("key")):
+        raise WorkflowError("vars 的 key 必须是变量名")
+    if action == "set" and "value" not in config:
+        raise WorkflowError("vars 的 set 需要 value")
+    if action == "unset" and "value" in config:
+        raise WorkflowError("vars 的 unset 不能带 value")
 
 
 def _check_assert(config: dict) -> None:
@@ -421,6 +436,15 @@ def _restore_context(node, output, context) -> None:
                 context[key] = config.get("value")
             _context_size(context)
         return
+    if kind == "vars":
+        key = config.get("key") or ""
+        if isinstance(key, str) and key.isidentifier():
+            if config.get("action") == "set":
+                context[key] = config.get("value")
+                _context_size(context)
+            elif config.get("action") == "unset":
+                context.pop(key, None)
+        return
     if kind in {"http", "foreach", "map"}:
         written = output.get("context")
         if isinstance(written, dict):
@@ -557,6 +581,20 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = collected
         _context_size(context)
         return {"count": len(collected), "context": {into_name: collected}}
+    if kind == "vars":
+        action = config.get("action")
+        key = config.get("key") or ""
+        if not isinstance(key, str) or not key.isidentifier():
+            raise SecurityError("变量名不合法")
+        if action == "set":
+            context[key] = config.get("value")
+            _context_size(context)
+            return {"set": key}
+        if action == "unset":
+            removed = key in context
+            context.pop(key, None)
+            return {"unset": key, "removed": removed}
+        raise SecurityError("vars 的 action 只能是 set 或 unset")
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

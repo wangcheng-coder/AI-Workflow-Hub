@@ -646,3 +646,68 @@ def test_map_writes_transformed_list_without_keeping_the_item():
         parse_workflow(MAPPED.replace("into: flags", "into: name"))
     with pytest.raises(WorkflowError, match="变量名"):
         parse_workflow(MAPPED.replace("list: names", "list: 1"))
+
+
+VARS = """
+name: assign
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: write
+    type: vars
+    config: {action: set, key: label, value: kept}
+  - id: clear
+    type: vars
+    config: {action: unset, key: label}
+  - id: missing
+    type: vars
+    config: {action: unset, key: absent}
+  - {id: review, type: approval}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: write}
+  - {from: write, to: clear}
+  - {from: clear, to: missing}
+  - {from: missing, to: review}
+  - {from: review, to: end}
+"""
+
+
+def test_vars_sets_and_unsets_without_running_code():
+    workflow = parse_workflow(VARS)
+    paused = execute(workflow, {"label": "old", "other": 1})
+    assert paused["status"] == "paused"
+    assert "label" not in paused["context"]
+    assert paused["context"]["other"] == 1
+    clear_log = next(item for item in paused["logs"] if item["node"] == "clear")
+    assert clear_log["output"]["removed"] is True
+    missing_log = next(item for item in paused["logs"] if item["node"] == "missing")
+    assert missing_log["output"] == {"unset": "absent", "removed": False}
+    prior = {item["node"]: item["output"] for item in paused["logs"] if item["status"] == "succeeded"}
+    resumed = execute(workflow, {"label": "old", "other": 1}, approvals={"review": True}, prior=prior)
+    assert resumed["status"] == "succeeded"
+    assert "label" not in resumed["context"]
+    assert resumed["context"]["other"] == 1
+    assert resumed["states"]["write"] == "succeeded"
+    assert "write" not in [item["node"] for item in resumed["logs"]]
+
+    kept = parse_workflow(VARS.replace(
+        "  - id: clear\n    type: vars\n    config: {action: unset, key: label}\n",
+        "",
+    ).replace("  - {from: write, to: clear}\n  - {from: clear, to: missing}\n", "  - {from: write, to: missing}\n"))
+    done = execute(kept, {})
+    assert done["status"] == "paused"
+    assert done["context"]["label"] == "kept"
+
+    with pytest.raises(WorkflowError, match="action"):
+        parse_workflow(VARS.replace("action: set", "action: run"))
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(VARS.replace("key: label", "key: 1", 1))
+    with pytest.raises(WorkflowError, match="需要 value"):
+        parse_workflow(VARS.replace("config: {action: set, key: label, value: kept}", "config: {action: set, key: label}"))
+    with pytest.raises(WorkflowError, match="不能带 value"):
+        parse_workflow(VARS.replace("config: {action: unset, key: label}", "config: {action: unset, key: label, value: x}"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("vars") == 3
