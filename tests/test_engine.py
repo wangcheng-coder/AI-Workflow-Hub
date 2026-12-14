@@ -1572,3 +1572,61 @@ def test_clamp_limits_an_integer_and_rejects_other_types():
     assert plan["executed"] is False
     assert [step["type"] for step in plan["steps"]].count("clamp") == 1
     assert localize_error("clamp 的值必须是整数", "en") == "A clamp value must be an integer"
+
+
+LENGTH = """
+name: count
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: count
+    type: length
+    config: {list: items, into: kept}
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: count}
+  - {from: count, to: after}
+  - {from: after, to: end}
+"""
+
+
+def test_length_writes_the_list_size_without_executing_items():
+    workflow = parse_workflow(LENGTH)
+    done = execute(workflow, {"items": [1, "1 == 0", True], "kept": "stale"})
+    assert done["status"] == "succeeded"
+    assert done["context"]["items"] == [1, "1 == 0", True]
+    assert done["context"]["kept"] == 3
+    assert done["context"]["once"] == "done"
+    assert next(item for item in done["logs"] if item["node"] == "count")["output"]["length"] == 3
+    assert done["shell_executed"] is False
+
+    empty = execute(workflow, {"items": []})
+    assert empty["status"] == "succeeded"
+    assert empty["context"]["kept"] == 0
+
+    missing = execute(workflow, {"kept": "stale"})
+    assert missing["status"] == "failed"
+    assert missing["context"]["kept"] == "stale"
+
+    bad = execute(workflow, {"items": "abc", "kept": "stale"})
+    assert bad["status"] == "failed"
+    assert bad["context"]["kept"] == "stale"
+    assert bad["context"]["items"] == "abc"
+
+    resumed = execute(workflow, {}, prior={"count": {"context": {"kept": 4}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["kept"] == 4
+
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(LENGTH.replace("into: kept", "into: items"))
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(LENGTH.replace("list: items", "list: bad-name"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert plan["network"] is False
+    assert [step["type"] for step in plan["steps"]].count("length") == 1
+    assert localize_error("length 的 list 必须是列表", "en") == "A length list must be a list"

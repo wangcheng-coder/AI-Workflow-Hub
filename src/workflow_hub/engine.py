@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "trace", "debounce", "clamp", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "trace", "debounce", "clamp", "length", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -95,6 +95,8 @@ def validate(data: dict) -> None:
             _check_debounce(config)
         if node.get("type") == "clamp":
             _check_clamp(config)
+        if node.get("type") == "length":
+            _check_length(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -371,6 +373,16 @@ def _check_clamp(config: dict) -> None:
         raise WorkflowError("clamp 的 max 必须是整数")
     if low > high:
         raise WorkflowError("clamp 的 min 不能大于 max")
+
+
+def _check_length(config: dict) -> None:
+    """把列表长度写成整数。不执行列表里的值，也不改原来的列表。"""
+    if not _identifier(config.get("list")):
+        raise WorkflowError("length 的 list 必须是变量名")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("length 的 into 必须是变量名")
+    if config.get("into") == config.get("list"):
+        raise WorkflowError("length 的 into 不能和 list 同名")
 
 
 def _check_emit(config: dict) -> None:
@@ -668,7 +680,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "filter", "merge", "throttle", "choice", "coalesce", "emit", "debounce", "clamp"}:
+    if kind in {"http", "foreach", "map", "filter", "merge", "throttle", "choice", "coalesce", "emit", "debounce", "clamp", "length"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -1007,6 +1019,18 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = clamped
         _context_size(context)
         return {"clamped": clamped, "context": {into_name: clamped}}
+    if kind == "length":
+        list_name = config.get("list")
+        into_name = config.get("into")
+        if list_name not in context:
+            raise WorkflowError(f"上下文没有变量 {list_name}")
+        items = context[list_name]
+        if not isinstance(items, list):
+            raise WorkflowError("length 的 list 必须是列表")
+        size = len(items)
+        context[into_name] = size
+        _context_size(context)
+        return {"length": size, "context": {into_name: size}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")
