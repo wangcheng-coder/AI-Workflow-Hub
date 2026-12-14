@@ -182,6 +182,7 @@ EN = {
     "coalesce 的 into 必须是变量名": "A coalesce into must be a variable name",
     "coalesce 的 into 不能和 from 同名": "A coalesce into cannot use the same name as from",
     "pass 的 note 必须是一行不超过 80 个字符的文字": "A pass note must be one line of at most 80 characters",
+    "trace 的 message 必须是一行不超过 200 个字符的非空文字": "A trace message must be one non-empty line of at most 200 characters",
     "emit 的 into 必须是变量名": "An emit into must be a variable name",
     "emit 的 message 必须是非空字符串": "An emit message must be a non-empty string",
     "emit 的 into 必须是列表": "An emit into value must be a list",

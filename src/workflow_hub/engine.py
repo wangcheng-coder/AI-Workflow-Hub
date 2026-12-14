@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "trace", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -89,6 +89,8 @@ def validate(data: dict) -> None:
             _check_emit(config)
         if node.get("type") == "pass":
             _check_pass(config)
+        if node.get("type") == "trace":
+            _check_trace(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -322,6 +324,13 @@ def _check_pass(config: dict) -> None:
     note = config.get("note")
     if not isinstance(note, str) or any(char in note for char in "\r\n") or len(note) > 80:
         raise WorkflowError("pass 的 note 必须是一行不超过 80 个字符的文字")
+
+
+def _check_trace(config: dict) -> None:
+    """把一行说明记到运行轨迹。不改上下文，也不执行这段文字。"""
+    message = config.get("message")
+    if not isinstance(message, str) or not message.strip() or any(char in message for char in "\r\n") or len(message) > 200:
+        raise WorkflowError("trace 的 message 必须是一行不超过 200 个字符的非空文字")
 
 
 def _check_emit(config: dict) -> None:
@@ -906,6 +915,11 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         if not isinstance(note, str) or any(char in note for char in "\r\n") or len(note) > 80:
             raise WorkflowError("pass 的 note 必须是一行不超过 80 个字符的文字")
         return {"passed": True, "note": note}
+    if kind == "trace":
+        message = config.get("message")
+        if not isinstance(message, str) or not message.strip() or any(char in message for char in "\r\n") or len(message) > 200:
+            raise WorkflowError("trace 的 message 必须是一行不超过 200 个字符的非空文字")
+        return {"traced": message}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")
@@ -980,14 +994,23 @@ def _redact_value(value):
 
 
 def _result(workflow, status, states, logs, context, attempts, error, paused_at=None) -> dict:
-    return {
+    safe_logs = _redact_value(logs)
+    traced = []
+    for item in safe_logs:
+        output = item.get("output") if isinstance(item, dict) else None
+        if isinstance(output, dict) and isinstance(output.get("traced"), str):
+            traced.append(output["traced"])
+    result = {
         "name": workflow["name"],
         "status": status,
         "states": states,
-        "logs": _redact_value(logs),
+        "logs": safe_logs,
         "context": _redact_value(context),
         "attempts": attempts,
         "error": error,
         "paused_at": paused_at,
         "shell_executed": False,
     }
+    if traced:
+        result["trace"] = traced
+    return result
