@@ -961,3 +961,65 @@ def test_merge_writes_identifier_keys_and_skips_the_rest():
     assert plan["network"] is False
     assert [step["type"] for step in plan["steps"]].count("merge") == 1
     assert localize_error("merge 的 from 必须是映射", "en") == "A merge from value must be a mapping"
+
+
+THROTTLE = """
+name: keep-head
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: gate
+    type: throttle
+    config: {list: items, into: head, max: 2}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: gate}
+  - {from: gate, to: end}
+"""
+
+
+def test_throttle_keeps_the_first_items_and_drops_the_rest():
+    workflow = parse_workflow(THROTTLE)
+    done = execute(workflow, {"items": ["1 == 0", 2, {"n": 3}, 4], "head": ["old"]})
+    assert done["status"] == "succeeded"
+    assert done["context"]["items"] == ["1 == 0", 2, {"n": 3}, 4]
+    assert done["context"]["head"] == ["1 == 0", 2]
+    gated = next(item for item in done["logs"] if item["node"] == "gate")
+    assert gated["output"]["kept"] == 2
+    assert gated["output"]["dropped"] == 2
+    assert done["shell_executed"] is False
+
+    short = execute(workflow, {"items": [1]})
+    assert short["status"] == "succeeded"
+    assert short["context"]["head"] == [1]
+    assert next(item for item in short["logs"] if item["node"] == "gate")["output"]["dropped"] == 0
+
+    empty = execute(workflow, {"items": []})
+    assert empty["status"] == "succeeded"
+    assert empty["context"]["head"] == []
+
+    missing = execute(workflow, {"head": ["old"]})
+    assert missing["status"] == "failed"
+    assert missing["context"]["head"] == ["old"]
+    assert "上下文没有变量 items" in missing["error"]
+
+    bad = execute(workflow, {"items": {"a": 1}, "head": ["old"]})
+    assert bad["status"] == "failed"
+    assert bad["context"]["head"] == ["old"]
+    assert "必须是列表" in bad["error"]
+
+    resumed = execute(workflow, {"items": [9]}, prior={"gate": {"context": {"head": ["kept"]}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["head"] == ["kept"]
+    assert resumed["states"]["gate"] == "succeeded"
+
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(THROTTLE.replace("into: head", "into: items"))
+    with pytest.raises(WorkflowError, match="1 到 20"):
+        parse_workflow(THROTTLE.replace("max: 2", "max: true"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert plan["network"] is False
+    assert [step["type"] for step in plan["steps"]].count("throttle") == 1
+    assert localize_error("throttle 的 list 必须是列表", "en") == "A throttle list must be a list"

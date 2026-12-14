@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -76,6 +76,8 @@ def validate(data: dict) -> None:
             _check_try(config)
         if node.get("type") == "merge":
             _check_merge(config)
+        if node.get("type") == "throttle":
+            _check_throttle(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -233,6 +235,19 @@ def _check_merge(config: dict) -> None:
     """把映射里的标识符键写进上下文。不执行值，也不读取别的变量。"""
     if not _identifier(config.get("from")):
         raise WorkflowError("merge 的 from 必须是变量名")
+
+
+def _check_throttle(config: dict) -> None:
+    """只把列表的前 max 项写入 into。多出来的丢掉，这次运行不因此失败。"""
+    if not _identifier(config.get("list")):
+        raise WorkflowError("throttle 的 list 必须是变量名")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("throttle 的 into 必须是变量名")
+    if config.get("into") == config.get("list"):
+        raise WorkflowError("throttle 的 into 不能和 list 同名")
+    maximum = config.get("max")
+    if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 20:
+        raise WorkflowError("throttle 的 max 必须是 1 到 20 的整数")
 
 
 def _check_try(config: dict) -> None:
@@ -516,7 +531,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "merge"}:
+    if kind in {"http", "foreach", "map", "merge", "throttle"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -704,6 +719,21 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
                 written[key] = value
         _context_size(context)
         return {"merged": list(written), "count": len(written), "context": written}
+    if kind == "throttle":
+        list_name = config.get("list")
+        into_name = config.get("into")
+        if list_name not in context:
+            raise WorkflowError(f"上下文没有变量 {list_name}")
+        items = context[list_name]
+        if not isinstance(items, list):
+            raise WorkflowError("throttle 的 list 必须是列表")
+        maximum = config.get("max")
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 20:
+            raise WorkflowError("throttle 的 max 必须是 1 到 20 的整数")
+        kept = list(items[:maximum])
+        context[into_name] = kept
+        _context_size(context)
+        return {"kept": len(kept), "dropped": len(items) - len(kept), "context": {into_name: kept}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")
