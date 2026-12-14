@@ -1023,3 +1023,70 @@ def test_throttle_keeps_the_first_items_and_drops_the_rest():
     assert plan["network"] is False
     assert [step["type"] for step in plan["steps"]].count("throttle") == 1
     assert localize_error("throttle 的 list 必须是列表", "en") == "A throttle list must be a list"
+
+
+CHOICE = """
+name: pick-one
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: pick
+    type: choice
+    config: {list: items, into: picked, index: 1}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: pick}
+  - {from: pick, to: end}
+"""
+
+
+def test_choice_picks_by_index_or_at_random(monkeypatch):
+    workflow = parse_workflow(CHOICE)
+    done = execute(workflow, {"items": ["1 == 0", {"n": 2}, 3], "picked": "old"})
+    assert done["status"] == "succeeded"
+    assert done["context"]["items"] == ["1 == 0", {"n": 2}, 3]
+    assert done["context"]["picked"] == {"n": 2}
+    picked = next(item for item in done["logs"] if item["node"] == "pick")
+    assert picked["output"]["index"] == 1
+    assert done["shell_executed"] is False
+
+    missing = execute(workflow, {"picked": "old"})
+    assert missing["status"] == "failed"
+    assert missing["context"]["picked"] == "old"
+    assert "上下文没有变量 items" in missing["error"]
+
+    bad = execute(workflow, {"items": "ab", "picked": "old"})
+    assert bad["status"] == "failed"
+    assert bad["context"]["picked"] == "old"
+    assert "必须是列表" in bad["error"]
+
+    empty = execute(workflow, {"items": [], "picked": "old"})
+    assert empty["status"] == "failed"
+    assert empty["context"]["picked"] == "old"
+    assert "不能为空" in empty["error"]
+
+    over = execute(parse_workflow(CHOICE.replace("index: 1", "index: 3")), {"items": [1], "picked": "old"})
+    assert over["status"] == "failed"
+    assert over["context"]["picked"] == "old"
+    assert "超出列表" in over["error"]
+
+    random_flow = parse_workflow(CHOICE.replace("index: 1", "index: null").replace(", index: null", ""))
+    monkeypatch.setattr("workflow_hub.engine.random.randrange", lambda n: 0)
+    rolled = execute(random_flow, {"items": ["a", "b"]})
+    assert rolled["status"] == "succeeded"
+    assert rolled["context"]["picked"] == "a"
+    assert next(item for item in rolled["logs"] if item["node"] == "pick")["output"]["index"] == 0
+
+    resumed = execute(workflow, {"items": [9]}, prior={"pick": {"context": {"picked": "kept"}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["picked"] == "kept"
+
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(CHOICE.replace("into: picked", "into: items"))
+    with pytest.raises(WorkflowError, match="非负整数"):
+        parse_workflow(CHOICE.replace("index: 1", "index: true"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("choice") == 1
+    assert localize_error("choice 的 index 超出列表", "en") == "A choice index is outside the list"

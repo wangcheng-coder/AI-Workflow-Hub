@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import random
 import re
 from collections import defaultdict
 from urllib.parse import urlparse
@@ -13,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "assert", "vars", "try", "join", "merge", "throttle", "choice", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -78,6 +79,8 @@ def validate(data: dict) -> None:
             _check_merge(config)
         if node.get("type") == "throttle":
             _check_throttle(config)
+        if node.get("type") == "choice":
+            _check_choice(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -248,6 +251,21 @@ def _check_throttle(config: dict) -> None:
     maximum = config.get("max")
     if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 20:
         raise WorkflowError("throttle 的 max 必须是 1 到 20 的整数")
+
+
+def _check_choice(config: dict) -> None:
+    """从列表取出一项写入 into。给出 index 时用它，省略时随机。不执行取出的值。"""
+    if not _identifier(config.get("list")):
+        raise WorkflowError("choice 的 list 必须是变量名")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("choice 的 into 必须是变量名")
+    if config.get("into") == config.get("list"):
+        raise WorkflowError("choice 的 into 不能和 list 同名")
+    if "index" not in config or config.get("index") is None:
+        return
+    index = config.get("index")
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise WorkflowError("choice 的 index 必须是非负整数")
 
 
 def _check_try(config: dict) -> None:
@@ -531,7 +549,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "merge", "throttle"}:
+    if kind in {"http", "foreach", "map", "merge", "throttle", "choice"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -734,6 +752,27 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = kept
         _context_size(context)
         return {"kept": len(kept), "dropped": len(items) - len(kept), "context": {into_name: kept}}
+    if kind == "choice":
+        list_name = config.get("list")
+        into_name = config.get("into")
+        if list_name not in context:
+            raise WorkflowError(f"上下文没有变量 {list_name}")
+        items = context[list_name]
+        if not isinstance(items, list):
+            raise WorkflowError("choice 的 list 必须是列表")
+        if not items:
+            raise WorkflowError("choice 的 list 不能为空")
+        index = config.get("index")
+        if index is None:
+            index = random.randrange(len(items))
+        elif isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            raise WorkflowError("choice 的 index 必须是非负整数")
+        if index >= len(items):
+            raise WorkflowError("choice 的 index 超出列表")
+        chosen = items[index]
+        context[into_name] = chosen
+        _context_size(context)
+        return {"index": index, "context": {into_name: chosen}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")
