@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "trace", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "trace", "debounce", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -91,6 +91,8 @@ def validate(data: dict) -> None:
             _check_pass(config)
         if node.get("type") == "trace":
             _check_trace(config)
+        if node.get("type") == "debounce":
+            _check_debounce(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -341,6 +343,16 @@ def _check_trace(config: dict) -> None:
         raise WorkflowError("trace 的 message 必须是一行不超过 200 个字符的非空文字")
 
 
+def _check_debounce(config: dict) -> None:
+    """去掉列表里紧挨着的相同项。不执行这些值，也不改原来的列表。"""
+    if not _identifier(config.get("list")):
+        raise WorkflowError("debounce 的 list 必须是变量名")
+    if not _identifier(config.get("into")):
+        raise WorkflowError("debounce 的 into 必须是变量名")
+    if config.get("into") == config.get("list"):
+        raise WorkflowError("debounce 的 into 不能和 list 同名")
+
+
 def _check_emit(config: dict) -> None:
     """把一行说明追加到列表变量。不执行这段文字。"""
     if not _identifier(config.get("into")):
@@ -392,6 +404,11 @@ def _check_assert(config: dict) -> None:
         return
     if not isinstance(message, str) or not message.strip() or any(char in message for char in "\r\n"):
         raise WorkflowError("assert 的 message 必须是非空字符串")
+
+
+def _same_value(left, right) -> bool:
+    """True 和 1 不算相同。只比较类型和值，不执行。"""
+    return type(left) is type(right) and left == right
 
 
 def _put_back(context: dict, key: str, previous) -> None:
@@ -631,7 +648,7 @@ def _restore_context(node, output, context) -> None:
                     context[key] = value
             _context_size(context)
         return
-    if kind in {"http", "foreach", "map", "filter", "merge", "throttle", "choice", "coalesce", "emit"}:
+    if kind in {"http", "foreach", "map", "filter", "merge", "throttle", "choice", "coalesce", "emit", "debounce"}:
         written = output.get("context")
         if isinstance(written, dict):
             for key, value in written.items():
@@ -940,6 +957,22 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         if not isinstance(message, str) or not message.strip() or any(char in message for char in "\r\n") or len(message) > 200:
             raise WorkflowError("trace 的 message 必须是一行不超过 200 个字符的非空文字")
         return {"traced": message}
+    if kind == "debounce":
+        list_name = config.get("list")
+        into_name = config.get("into")
+        if list_name not in context:
+            raise WorkflowError(f"上下文没有变量 {list_name}")
+        items = context[list_name]
+        if not isinstance(items, list):
+            raise WorkflowError("debounce 的 list 必须是列表")
+        kept = []
+        for value in items:
+            if kept and _same_value(kept[-1], value):
+                continue
+            kept.append(value)
+        context[into_name] = kept
+        _context_size(context)
+        return {"kept": len(kept), "dropped": len(items) - len(kept), "context": {into_name: kept}}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")

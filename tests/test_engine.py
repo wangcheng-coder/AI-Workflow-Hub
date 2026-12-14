@@ -1446,3 +1446,62 @@ def test_foreach_break_stops_before_the_matching_item():
     plan = dry_run(workflow)
     assert plan["executed"] is False
     assert localize_error("foreach 的 break 必须是非空字符串", "en") == "A foreach break expression must be a non-empty string"
+
+
+DEBOUNCE = """
+name: collapse
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: fold
+    type: debounce
+    config: {list: items, into: kept}
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: fold}
+  - {from: fold, to: after}
+  - {from: after, to: end}
+"""
+
+
+def test_debounce_collapses_only_adjacent_equal_items():
+    workflow = parse_workflow(DEBOUNCE)
+    done = execute(workflow, {"items": [1, 1, True, 1, "a", "a", "b"], "kept": ["stale"]})
+    assert done["status"] == "succeeded"
+    assert done["context"]["items"] == [1, 1, True, 1, "a", "a", "b"]
+    assert done["context"]["kept"] == [1, True, 1, "a", "b"]
+    assert done["context"]["once"] == "done"
+    folded = next(item for item in done["logs"] if item["node"] == "fold")
+    assert folded["output"]["kept"] == 5
+    assert folded["output"]["dropped"] == 2
+    assert done["shell_executed"] is False
+
+    empty = execute(workflow, {"items": []})
+    assert empty["status"] == "succeeded"
+    assert empty["context"]["kept"] == []
+
+    missing = execute(workflow, {"kept": ["stale"]})
+    assert missing["status"] == "failed"
+    assert missing["context"]["kept"] == ["stale"]
+    assert "上下文没有变量 items" in missing["error"]
+
+    bad = execute(workflow, {"items": 1, "kept": ["stale"]})
+    assert bad["status"] == "failed"
+    assert bad["context"]["kept"] == ["stale"]
+
+    resumed = execute(workflow, {}, prior={"fold": {"context": {"kept": [1, 2]}}})
+    assert resumed["status"] == "succeeded"
+    assert resumed["context"]["kept"] == [1, 2]
+
+    with pytest.raises(WorkflowError, match="同名"):
+        parse_workflow(DEBOUNCE.replace("into: kept", "into: items"))
+    with pytest.raises(WorkflowError, match="变量名"):
+        parse_workflow(DEBOUNCE.replace("list: items", "list: bad-name"))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("debounce") == 1
+    assert localize_error("debounce 的 list 必须是列表", "en") == "A debounce list must be a list"
