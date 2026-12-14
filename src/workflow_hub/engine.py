@@ -13,7 +13,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "assert", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -66,6 +66,8 @@ def validate(data: dict) -> None:
                 raise WorkflowError("switch 需要 expression")
         if node.get("type") == "foreach":
             _check_foreach(config)
+        if node.get("type") == "assert":
+            _check_assert(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -162,6 +164,22 @@ def _check_foreach(config: dict) -> None:
         Parser(expression).parse()
     except ExprError as exc:
         raise WorkflowError(str(exc)) from exc
+
+
+def _check_assert(config: dict) -> None:
+    """断言使用同一套表达式。不成立时这次运行直接失败，不进入重试。"""
+    expression = config.get("expression")
+    if not isinstance(expression, str) or not expression.strip():
+        raise WorkflowError("assert 需要 expression")
+    try:
+        Parser(expression).parse()
+    except ExprError as exc:
+        raise WorkflowError(str(exc)) from exc
+    message = config.get("message")
+    if message is None:
+        return
+    if not isinstance(message, str) or not message.strip() or any(char in message for char in "\r\n"):
+        raise WorkflowError("assert 的 message 必须是非空字符串")
 
 
 def _put_back(context: dict, key: str, previous) -> None:
@@ -429,6 +447,17 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         except ExprError as exc:
             raise WorkflowError(str(exc)) from exc
         return {"value": value}
+    if kind == "assert":
+        try:
+            value = evaluate(config.get("expression") or "false", context)
+        except ExprError as exc:
+            raise WorkflowError(str(exc)) from exc
+        if not value:
+            message = config.get("message")
+            if isinstance(message, str) and message.strip():
+                raise WorkflowError(f"断言失败: {message.strip()}")
+            raise WorkflowError("断言失败")
+        return {"asserted": True}
     if kind == "switch":
         try:
             value = evaluate(config.get("expression") or "false", context)

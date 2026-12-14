@@ -132,6 +132,9 @@ EN = {
     "foreach 的 expression 必须是非空字符串": "A foreach expression must be a non-empty string",
     "foreach 的 list 必须是列表": "A foreach list must be a list",
     "foreach 超过最大次数": "A foreach node exceeded its max iterations",
+    "assert 需要 expression": "An assert node requires an expression",
+    "assert 的 message 必须是非空字符串": "An assert message must be a non-empty string",
+    "断言失败": "Assertion failed",
     "工作流不允许循环": "Cycles are not allowed",
     "HTTP 节点只允许 http 或 https": "HTTP nodes allow only http or https",
     "无法确认目标地址，已拒绝请求": "The target address could not be confirmed, so the request was refused",
@@ -161,6 +164,7 @@ PATTERNS = [
     (re.compile(r"等待审批:(.+)"), "Waiting for approval: {0}"),
     (re.compile(r"未实现的节点 (.+)"), "Node is not implemented: {0}"),
     (re.compile(r"上下文没有变量 (.+)"), "Variable is not in the context: {0}"),
+    (re.compile(r"断言失败: (.+)"), "Assertion failed: {0}"),
 ]
 
 TEXT = {

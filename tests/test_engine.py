@@ -471,3 +471,68 @@ def test_foreach_collects_each_item_until_max():
         parse_workflow(EACH.replace("item: name", "item: names"))
     with pytest.raises(WorkflowError, match="变量名"):
         parse_workflow(EACH.replace("list: names", "list: 1"))
+
+
+CHECK = """
+name: check
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: check
+    type: assert
+    config:
+      expression: "count > 0"
+      message: "count 必须大于 0"
+      retry: {max: 2}
+  - id: mark
+    type: script
+    config: {action: set, key: ok, value: kept}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: check}
+  - {from: check, to: mark}
+  - {from: mark, to: end}
+"""
+
+
+def test_assert_fails_the_run_without_retry():
+    workflow = parse_workflow(CHECK)
+    done = execute(workflow, {"count": 2, "items": ["a"]})
+    assert done["status"] == "succeeded"
+    assert done["context"]["ok"] == "kept"
+    assert done["context"]["count"] == 2
+    check_log = next(item for item in done["logs"] if item["node"] == "check")
+    assert check_log["output"] == {"asserted": True}
+    assert done["attempts"]["check"] == 1
+
+    failed = execute(workflow, {"count": 0})
+    assert failed["status"] == "failed"
+    assert failed["error"] == "断言失败: count 必须大于 0"
+    assert localize_error(failed["error"], "en") == "Assertion failed: count 必须大于 0"
+    assert failed["states"]["check"] == "failed"
+    assert failed["states"]["mark"] == "pending"
+    assert "ok" not in failed["context"]
+    assert failed["attempts"]["check"] == 0
+    assert [item["status"] for item in failed["logs"] if item["node"] == "check"] == ["failed"]
+
+    blank = parse_workflow(CHECK.replace('message: "count 必须大于 0"', "message: null").replace("count > 0", "items"))
+    empty = execute(blank, {"items": []})
+    assert empty["status"] == "failed"
+    assert empty["error"] == "断言失败"
+    assert localize_error(empty["error"], "en") == "Assertion failed"
+    assert empty["attempts"]["check"] == 0
+
+    missing = execute(workflow, {})
+    assert missing["status"] == "failed"
+    assert "count" in missing["error"]
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert "assert" in [step["type"] for step in plan["steps"]]
+
+    with pytest.raises(WorkflowError, match="expression"):
+        parse_workflow(CHECK.replace('expression: "count > 0"', 'expression: ""'))
+    with pytest.raises(WorkflowError, match="message"):
+        parse_workflow(CHECK.replace('message: "count 必须大于 0"', 'message: " "'))
+    with pytest.raises(WorkflowError, match="不支持的表达式"):
+        parse_workflow(CHECK.replace('expression: "count > 0"', 'expression: "??"'))
