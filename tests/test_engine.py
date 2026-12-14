@@ -1281,3 +1281,51 @@ def test_filter_keeps_items_whose_expression_is_true():
     assert plan["network"] is False
     assert [step["type"] for step in plan["steps"]].count("filter") == 1
     assert localize_error("filter 超过最大次数", "en") == "A filter node exceeded its max iterations"
+
+
+PASS = """
+name: skip
+version: 1
+nodes:
+  - {id: start, type: start}
+  - id: hold
+    type: pass
+    config: {note: "1 == 0"}
+  - id: after
+    type: script
+    config: {action: set, key: once, value: done}
+  - {id: end, type: end}
+edges:
+  - {from: start, to: hold}
+  - {from: hold, to: after}
+  - {from: after, to: end}
+"""
+
+
+def test_pass_node_keeps_context_and_does_not_execute_the_note():
+    workflow = parse_workflow(PASS)
+    done = execute(workflow, {"kept": ["stale"], "flag": False})
+    assert done["status"] == "succeeded"
+    assert done["context"]["kept"] == ["stale"]
+    assert done["context"]["flag"] is False
+    assert done["context"]["once"] == "done"
+    assert sum(1 for item in done["logs"] if item["node"] == "after") == 1
+    held = next(item for item in done["logs"] if item["node"] == "hold")
+    assert held["output"] == {"passed": True, "note": "1 == 0"}
+    assert done["shell_executed"] is False
+
+    bare = parse_workflow(PASS.replace("    config: {note: \"1 == 0\"}\n", ""))
+    quiet = execute(bare, {"kept": 1})
+    assert quiet["status"] == "succeeded"
+    assert quiet["context"]["kept"] == 1
+    assert next(item for item in quiet["logs"] if item["node"] == "hold")["output"] == {"passed": True}
+
+    with pytest.raises(WorkflowError, match="80"):
+        parse_workflow(PASS.replace('note: "1 == 0"', "note: 1"))
+    with pytest.raises(WorkflowError, match="80"):
+        parse_workflow(PASS.replace('note: "1 == 0"', 'note: "' + ("x" * 81) + '"'))
+
+    plan = dry_run(workflow)
+    assert plan["executed"] is False
+    assert [step["type"] for step in plan["steps"]].count("pass") == 1
+    assert localize_error("pass 的 note 必须是一行不超过 80 个字符的文字", "en") == "A pass note must be one line of at most 80 characters"

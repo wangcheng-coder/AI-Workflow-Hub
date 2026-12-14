@@ -14,7 +14,7 @@ import yaml
 from workflow_hub.expr import ExprError, Parser, evaluate
 
 MAX_CONTEXT_BYTES = 16384
-KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "delay", "approval", "shell", "agent"}
+KNOWN = {"start", "end", "http", "script", "condition", "switch", "foreach", "map", "filter", "assert", "vars", "try", "join", "merge", "throttle", "choice", "coalesce", "emit", "pass", "delay", "approval", "shell", "agent"}
 _MISSING = object()
 
 
@@ -87,6 +87,8 @@ def validate(data: dict) -> None:
             _check_coalesce(config)
         if node.get("type") == "emit":
             _check_emit(config)
+        if node.get("type") == "pass":
+            _check_pass(config)
         ids.append(node["id"])
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
@@ -311,6 +313,15 @@ def _check_coalesce(config: dict) -> None:
         raise WorkflowError("coalesce 的 into 必须是变量名")
     if config.get("into") in set(names):
         raise WorkflowError("coalesce 的 into 不能和 from 同名")
+
+
+def _check_pass(config: dict) -> None:
+    """什么都不做。note 如果写了，只当文字记下，不执行。"""
+    if "note" not in config or config.get("note") is None:
+        return
+    note = config.get("note")
+    if not isinstance(note, str) or any(char in note for char in "\r\n") or len(note) > 80:
+        raise WorkflowError("pass 的 note 必须是一行不超过 80 个字符的文字")
 
 
 def _check_emit(config: dict) -> None:
@@ -888,6 +899,13 @@ def _run_node(node, context, transport, resolver, approvals, provider=None):
         context[into_name] = log
         _context_size(context)
         return {"emitted": message, "count": len(log), "context": {into_name: log}}
+    if kind == "pass":
+        note = config.get("note")
+        if note is None or (isinstance(note, str) and not note.strip()):
+            return {"passed": True}
+        if not isinstance(note, str) or any(char in note for char in "\r\n") or len(note) > 80:
+            raise WorkflowError("pass 的 note 必须是一行不超过 80 个字符的文字")
+        return {"passed": True, "note": note}
     if kind == "script":
         if config.get("action") != "set":
             raise SecurityError("script 节点只允许 action: set，不执行任意代码")
