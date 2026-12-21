@@ -127,7 +127,9 @@ def validate(data: dict) -> None:
         types[node["id"]] = node["type"]
     if len(ids) != len(set(ids)):
         raise WorkflowError("节点 id 不能重复")
-    declared = data.get("inputs") or []
+    declared = data.get("inputs")
+    if declared is None:
+        declared = []
     if not isinstance(declared, list):
         raise WorkflowError("inputs 必须是列表")
     input_names = []
