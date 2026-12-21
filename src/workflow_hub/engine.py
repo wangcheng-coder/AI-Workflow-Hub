@@ -46,7 +46,7 @@ def validate(data: dict) -> None:
         raise WorkflowError("工作流必须是映射")
     if data.get("version") != 1:
         raise WorkflowError("只接受 version: 1")
-    if not str(data.get("name") or "").strip():
+    if not isinstance(data.get("name"), str) or not data["name"].strip():
         raise WorkflowError("工作流需要名称")
     nodes = data.get("nodes") or []
     edges = data.get("edges", [])
