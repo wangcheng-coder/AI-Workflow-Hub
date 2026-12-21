@@ -58,8 +58,25 @@ def validate(data: dict) -> None:
             raise WorkflowError("节点 id 必须是非空字符串")
         if node.get("type") not in KNOWN:
             raise WorkflowError(f"未知节点类型 {node.get('type')}")
-        config = node.get("config") or {}
-        retry = int((config.get("retry") or {}).get("max") or 0)
+        config = node.get("config")
+        if config is None:
+            config = {}
+        if not isinstance(config, dict):
+            raise WorkflowError("config must be a mapping")
+        policy = config.get("retry")
+        if policy is None:
+            policy = {}
+        if not isinstance(policy, dict):
+            raise WorkflowError("retry must be a mapping")
+        raw = policy.get("max")
+        if raw is None:
+            raw = 0
+        if type(raw) is not int and not isinstance(raw, str):
+            raise WorkflowError("retry.max must be an integer")
+        try:
+            retry = int(raw)
+        except ValueError as exc:
+            raise WorkflowError("retry.max must be an integer") from exc
         if retry < 0 or retry > 5:
             raise WorkflowError("重试次数必须在 0 到 5")
         timeout = config.get("timeout_seconds", 30)
