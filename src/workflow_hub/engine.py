@@ -573,7 +573,8 @@ def execute(workflow: dict, inputs: dict | None = None, transport=None, resolver
         outgoing[edge["from"]].append(edge)
         incoming[edge["to"]].append(edge)
     start = next(node["id"] for node in workflow["nodes"] if node["type"] == "start")
-    activated = {start}
+    # Ordered membership keeps simultaneously ready siblings in activation (edge) order.
+    activated = {start: None}
     completed = set()
     states = {node_id: "pending" for node_id in nodes}
     logs = []
@@ -586,7 +587,7 @@ def execute(workflow: dict, inputs: dict | None = None, transport=None, resolver
             raise WorkflowError("恢复记录里有未知节点")
         states[node_id] = "succeeded"
         completed.add(node_id)
-        activated.add(node_id)
+        activated[node_id] = None
         _restore_context(nodes[node_id], output if isinstance(output, dict) else {}, context)
         _activate(nodes[node_id], output, outgoing[node_id], activated)
 
@@ -595,7 +596,7 @@ def execute(workflow: dict, inputs: dict | None = None, transport=None, resolver
         if steps > 200:
             raise WorkflowError("执行步数超过上限")
         ready = []
-        for node_id in list(activated):
+        for node_id in activated:
             if node_id in completed:
                 continue
             preds = [edge["from"] for edge in incoming[node_id] if edge["from"] in activated]
@@ -696,19 +697,19 @@ def _activate(node, output, edges, activated) -> None:
             when = edge.get("when")
             if branch is None:
                 if when is None:
-                    activated.add(edge["to"])
+                    activated[edge["to"]] = None
             elif when == branch:
-                activated.add(edge["to"])
+                activated[edge["to"]] = None
         return
     if node["type"] == "condition":
         value = bool(output.get("value"))
         for edge in edges:
             when = edge.get("when")
             if when is None or (when == "true" and value) or (when == "false" and not value):
-                activated.add(edge["to"])
+                activated[edge["to"]] = None
         return
     for edge in edges:
-        activated.add(edge["to"])
+        activated[edge["to"]] = None
 
 
 def _run_node(node, context, transport, resolver, approvals, provider=None):
