@@ -44,7 +44,11 @@ def validate(data: dict) -> None:
     if not str(data.get("name") or "").strip():
         raise WorkflowError("工作流需要名称")
     nodes = data.get("nodes") or []
-    edges = data.get("edges") or []
+    edges = data.get("edges", [])
+    if edges is None:
+        edges = []
+    if not isinstance(edges, list):
+        raise WorkflowError("edges 必须是列表")
     if not isinstance(nodes, list) or not 1 <= len(nodes) <= 100:
         raise WorkflowError("节点数量必须在 1 到 100")
     ids = []
@@ -119,8 +123,12 @@ def validate(data: dict) -> None:
     known = set(ids)
     graph = {item: [] for item in ids}
     for edge in edges:
+        if not isinstance(edge, dict):
+            raise WorkflowError("边必须是包含 from 和 to 的映射")
         source = edge.get("from")
         target = edge.get("to")
+        if not isinstance(source, str) or not isinstance(target, str):
+            raise WorkflowError("边的 from 和 to 必须是节点 id 字符串")
         if source not in known or target not in known:
             raise WorkflowError("边引用了不存在的节点")
         when = edge.get("when")
