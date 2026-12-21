@@ -31,7 +31,12 @@ class NodeFailed(WorkflowError):
 
 
 def parse_workflow(text: str) -> dict:
-    data = yaml.safe_load(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise WorkflowError(f"Invalid YAML{location}") from exc
     validate(data)
     return data
 
