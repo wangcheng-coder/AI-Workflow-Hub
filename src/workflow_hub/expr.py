@@ -97,13 +97,17 @@ class Parser:
         self.i += 1
         return ("string", value)
 
-    def _number(self) -> float:
+    def _number(self) -> int | float:
         start = self.i
         if self.text[self.i] == "-":
             self.i += 1
         while self.i < len(self.text) and (self.text[self.i].isdigit() or self.text[self.i] == "."):
             self.i += 1
-        return float(self.text[start:self.i])
+        token = self.text[start:self.i]
+        try:
+            return float(token) if "." in token else int(token)
+        except ValueError as exc:
+            raise ExprError("数字格式不正确") from exc
 
 
 def evaluate(expression: str, context: dict):
