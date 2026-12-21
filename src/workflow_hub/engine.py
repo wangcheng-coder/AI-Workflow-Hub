@@ -56,7 +56,7 @@ def validate(data: dict) -> None:
     for node in nodes:
         if not isinstance(node, dict) or not isinstance(node.get("id"), str) or not node["id"]:
             raise WorkflowError("节点 id 必须是非空字符串")
-        if node.get("type") not in KNOWN:
+        if not isinstance(node.get("type"), str) or node["type"] not in KNOWN:
             raise WorkflowError(f"未知节点类型 {node.get('type')}")
         config = node.get("config")
         if config is None:
