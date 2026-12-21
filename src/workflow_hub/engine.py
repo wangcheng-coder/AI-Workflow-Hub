@@ -44,7 +44,8 @@ def parse_workflow(text: str) -> dict:
 def validate(data: dict) -> None:
     if not isinstance(data, dict):
         raise WorkflowError("工作流必须是映射")
-    if data.get("version") != 1:
+    version = data.get("version")
+    if type(version) is not int or version != 1:
         raise WorkflowError("只接受 version: 1")
     if not isinstance(data.get("name"), str) or not data["name"].strip():
         raise WorkflowError("工作流需要名称")
