@@ -138,6 +138,8 @@ def validate(data: dict) -> None:
         name = item.get("name") if isinstance(item, dict) else None
         if not isinstance(name, str) or not name.isidentifier():
             raise WorkflowError("输入名称必须是合法标识符")
+        if "required" in item and not isinstance(item["required"], bool):
+            raise WorkflowError("input required must be a boolean")
         input_names.append(name)
     if len(input_names) != len(set(input_names)):
         raise WorkflowError("输入名称不能重复")
